@@ -4,13 +4,17 @@
  * so an Area can never be put in an invalid state (e.g. level above 100).
  * INHERITANCE: LowLyingArea and HighGroundArea extend this and override
  * getFloodMultiplier() and getTerrainLabel().
+ *
+ * An area only floods once it is ACTIVE. The river starts active; every other area is
+ * activated when the flood spreads to it (or when a pipe bursts there).
  */
 public class Area {
 	private final String name;
 	private final String imageFile; // looked up in Resources/
 	private double level = 0; // 0-100
 	private boolean flooded = false;
-	private double wallTimeLeft = 0;
+	private boolean active = false; // water is rising here
+	private double pauseLeft = 0; // seconds the flood is held back
 	private boolean pipeBurst = false;
 
 	public Area(String name, String imageFile) {
@@ -35,12 +39,16 @@ public class Area {
 		return flooded;
 	}
 
-	public boolean hasWall() {
-		return wallTimeLeft > 0;
+	public boolean isActive() {
+		return active;
 	}
 
-	public double getWallTimeLeft() {
-		return wallTimeLeft;
+	public boolean isPaused() {
+		return pauseLeft > 0;
+	}
+
+	public double getPauseLeft() {
+		return pauseLeft;
 	}
 
 	public boolean isPipeBurst() {
@@ -62,6 +70,25 @@ public class Area {
 		if (!flooded) pipeBurst = burst;
 	}
 
+	/** The flood has reached this area; water starts rising. */
+	public void activate() {
+		if (!flooded) active = true;
+	}
+
+	/** OVERLOADED: hold the flood back for the default time after a wall use. */
+	public void pauseFlood() {
+		pauseFlood(FloodWall.PAUSE_AFTER);
+	}
+
+	/** OVERLOADED: hold the flood back for a custom time. */
+	public void pauseFlood(double seconds) {
+		pauseLeft = Math.max(pauseLeft, seconds);
+	}
+
+	public void tickPause(double dt) {
+		if (pauseLeft > 0) pauseLeft = Math.max(0, pauseLeft - dt);
+	}
+
 	/** OVERLOADED: add water at the normal rate. Returns true if this just flooded the area. */
 	public boolean addWater(double amount) {
 		return addWater(amount, 1.0);
@@ -69,35 +96,27 @@ public class Area {
 
 	/** OVERLOADED: add water with an extra multiplier (e.g. x3 for a burst pipe). */
 	public boolean addWater(double amount, double multiplier) {
-		if (flooded) return false;
+		if (flooded || pauseLeft > 0) return false;
 		level = Math.min(100, level + amount * multiplier * getFloodMultiplier());
 		if (level >= 100) {
 			flooded = true;
+			active = true;
 			pipeBurst = false;
-			wallTimeLeft = 0;
+			pauseLeft = 0;
 			return true;
 		}
 		return false;
 	}
 
-	/** OVERLOADED: raise a wall for the given number of seconds. */
-	public boolean raiseWall(double seconds) {
-		if (flooded || hasWall()) return false;
-		wallTimeLeft = seconds;
-		return true;
+	/** OVERLOADED: remove water (the flood wall). A fully flooded area cannot be drained. */
+	public void reduceWater(double amount) {
+		reduceWater(amount, 0);
 	}
 
-	/** OVERLOADED: raise a wall for the default duration. */
-	public boolean raiseWall() {
-		return raiseWall(FloodEngine.WALL_DURATION);
-	}
-
-	public void tickWall(double dt) {
-		if (wallTimeLeft > 0) wallTimeLeft = Math.max(0, wallTimeLeft - dt);
-	}
-
-	public void dropWall() {
-		wallTimeLeft = 0;
+	/** OVERLOADED: remove water but never go below the given floor. */
+	public void reduceWater(double amount, double floor) {
+		if (flooded) return;
+		level = Math.max(floor, level - amount);
 	}
 
 	@Override

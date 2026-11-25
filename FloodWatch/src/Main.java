@@ -11,7 +11,7 @@ import javax.swing.*;
  * FNAF-style UI.
  *  - Office: wide image that pans when the mouse is near the left/right edge.
  *            Pan fully right and the power panel's cover lifts open; click REBOOT.
- *  - Cameras: hover the bar at the bottom of the screen to flip the monitor up/down (animated).
+ *  - Cameras: click the TV on the desk to open them (animated); click CLOSE or press SPACE to put them away.
  *            Click a camera on the map to switch to it (its cone lights up).
  *  - F11 toggles full screen, ESC leaves it.
  *
@@ -39,9 +39,10 @@ public class Main extends JPanel {
 	private static final double PANEL_TIME = 0.45;
 	private static final double PANEL_OPEN_ZONE = 80; // px from the right end that opens the panel
 
-	// ---- Monitor flip ----
-	private static final double FLIP_COOLDOWN = 0.6;
-	private final Rectangle flipRect = new Rectangle(W / 2 - 290, H - 62, 580, 48);
+	// ---- Camera TV hotspot, in OFFICE IMAGE pixels: x, y, width, height (the CRT on the desk).
+	// If you change the office art, change these numbers to wherever the TV is in the new image.
+	private static final int[] TV_IMG = { 580, 595, 255, 210 };
+	private final Rectangle closeRect = new Rectangle(W / 2 - 130, H - 62, 260, 44);
 
 	// ---- Camera map (hotspot centres in map image pixel coordinates, 362x464) ----
 	private static final int MAP_IMG_W = 362, MAP_IMG_H = 464, MAP_DRAW_H = 320, SPOT_R = 26;
@@ -51,12 +52,16 @@ public class Main extends JPanel {
 	private final int mapY = H - MAP_DRAW_H - 80;
 
 	// ---- On-screen buttons ----
-	private final Rectangle wallRect = new Rectangle(55, H - 150, 200, 38);
-	private final Rectangle fixRect = new Rectangle(265, H - 150, 170, 38);
+	private final Rectangle wallRect = new Rectangle(55, H - 150, 270, 38);
+	private final Rectangle fixRect = new Rectangle(335, H - 150, 170, 38);
 	private final Rectangle patchRect = new Rectangle(55, H - 150, 230, 38);
 	private final Rectangle restartRect = new Rectangle(W / 2 - 110, H / 2 + 80, 220, 44);
 
 	private FloodEngine game = new FloodEngine();
+	private final SoundManager sound = new SoundManager();
+	// last frame's state, used to detect when something changes
+	private boolean wasWallActive, wasBlackout, wasRebooting, wasOver;
+	private double lastWallHold;
 	private final BufferedImage officeImg, mapFallback, jumpscare;
 	private final BufferedImage[] camImages, mapImages; // mapImages[i] = map with camera i lit
 	private final BufferedImage[] flipFrames; // optional pre-rendered monitor flip (flip0.png ...)
@@ -65,12 +70,12 @@ public class Main extends JPanel {
 	private final Animation panelAnim = new Animation(PANEL_TIME, Animation.Easing.EASE_OUT);
 	private final BufferedImage flipBuf = new BufferedImage(W, H, BufferedImage.TYPE_INT_RGB);
 
-	private final double officeDrawW, officeDrawH;
+	private final double officeDrawW, officeDrawH, officeScale;
 	private final double maxScroll;
 	private double scrollX;
 	private int mouseX = W / 2, mouseY = H / 2; // logical coordinates
-	private boolean wasInFlip = false;
-	private double flipCooldown = 0;
+	private boolean wallKeyDown = false; // ignores key auto-repeat while W is held
+	private boolean handCursor = false;
 	private double clock = 0; // for blinking things
 	private long lastNanos = System.nanoTime();
 
@@ -100,6 +105,7 @@ public class Main extends JPanel {
 		double iw = officeImg != null ? officeImg.getWidth() : 1920;
 		double ih = officeImg != null ? officeImg.getHeight() : 1080;
 		double scale = Math.max(H / ih, (W * OFFICE_MIN_WIDTH) / iw);
+		officeScale = scale;
 		officeDrawW = iw * scale;
 		officeDrawH = ih * scale;
 		maxScroll = Math.max(0, officeDrawW + PANEL_ROOM - W);
@@ -121,9 +127,14 @@ public class Main extends JPanel {
 				updateView();
 				handleClick(toLogicalX(e.getX()), toLogicalY(e.getY()));
 			}
+
+			public void mouseReleased(MouseEvent e) {
+				game.stopWall(); // letting go of the mouse lets go of the flood wall
+			}
 		});
 		bindKeys();
 
+		sound.play(SoundManager.Sound.RAIN);
 		new Timer(16, e -> step()).start(); // ~60 fps
 	}
 
@@ -211,12 +222,45 @@ public class Main extends JPanel {
 
 		updateView();
 		game.tick(dt);
+		updateSounds();
 		staticOverlay.update(dt);
 		updateAnimations(dt);
-		flipCooldown = Math.max(0, flipCooldown - dt);
 		updatePan(dt);
-		updateFlip();
+		updateCursor();
 		repaint();
+	}
+
+	private void updateSounds() {
+		boolean wall = game.isWallActive();
+		boolean blackout = game.isBlackout();
+		boolean rebooting = game.getTask() == Office.Task.REBOOT;
+		boolean over = game.isOver();
+
+		// ---- flood wall ----
+		if (wall && !wasWallActive) {
+			sound.play(SoundManager.Sound.WALL_UP);
+		} else if (!wall && wasWallActive) {
+			boolean exhausted = lastWallHold <= 0.15; // almost no hold time was left
+			sound.play(exhausted ? SoundManager.Sound.WALL_EXHAUSTED : SoundManager.Sound.WALL_DOWN);
+		}
+
+		// ---- blackout: the lightning strike and blackout always play together ----
+		if (blackout && !wasBlackout) {
+			sound.play(SoundManager.Sound.THUNDER);
+			sound.play(SoundManager.Sound.BLACKOUT);
+		}
+
+		// ---- reboot finished ----
+		if (wasRebooting && !rebooting) sound.play(SoundManager.Sound.RESTORED);
+
+		// ---- night ended: silence everything ----
+		if (over && !wasOver) sound.stopAll();
+
+		wasWallActive = wall;
+		wasBlackout = blackout;
+		wasRebooting = rebooting;
+		wasOver = over;
+		lastWallHold = wall ? game.getWallHoldLeft() : 0;
 	}
 
 	/** The engine decides the state; the animations just chase it smoothly. */
@@ -240,21 +284,49 @@ public class Main extends JPanel {
 		scrollX = Math.max(0, Math.min(maxScroll, scrollX));
 	}
 
-	private void updateFlip() {
-		boolean inside = flipRect.contains(mouseX, mouseY);
-		if (inside && !wasInFlip && flipCooldown <= 0 && !game.isOver()) flipMonitor();
-		wasInFlip = inside;
+	/** Opens or closes the cameras (ignored while the flip animation is still running). */
+	private void toggleCameras() {
+		if (flipAnim.isAnimating()) return;
+		if (game.toggleMonitor() && game.isMonitorUp()) staticOverlay.pulse(0.25);
 	}
 
-	private void flipMonitor() {
-		if (game.toggleMonitor()) {
-			flipCooldown = FLIP_COOLDOWN;
-			if (game.isMonitorUp()) staticOverlay.pulse(0.25);
+	/** The TV's rectangle on screen right now (it moves as the office pans). */
+	private Rectangle2D.Double tvRect() {
+		double x0 = -scrollX, y0 = -(officeDrawH - H) * OFFICE_V_ANCHOR;
+		return new Rectangle2D.Double(x0 + TV_IMG[0] * officeScale, y0 + TV_IMG[1] * officeScale,
+				TV_IMG[2] * officeScale, TV_IMG[3] * officeScale);
+	}
+
+	private boolean tvUsable() {
+		return !game.isOver() && !game.isMonitorUp() && flipAnim.isClosed() && !game.isBlackout() && !game.isBusy();
+	}
+
+	/** Hand cursor over anything clickable. */
+	private void updateCursor() {
+		boolean hand = false;
+		if (!game.isOver()) {
+			if (game.isMonitorUp() && flipAnim.isOpen()) {
+				hand = closeRect.contains(mouseX, mouseY) || wallRect.contains(mouseX, mouseY)
+						|| fixRect.contains(mouseX, mouseY) || hitCamSpot(mouseX, mouseY) >= 0;
+			} else if (!game.isMonitorUp() && flipAnim.isClosed()) {
+				hand = (tvUsable() && tvRect().contains(mouseX, mouseY))
+						|| (game.isWindowBroken() && patchRect.contains(mouseX, mouseY))
+						|| (panelAnim.isOpen() && panelRect().contains(mouseX + scrollX, mouseY));
+			}
+		} else {
+			hand = restartRect.contains(mouseX, mouseY);
+		}
+		if (hand != handCursor) {
+			handCursor = hand;
+			setCursor(Cursor.getPredefinedCursor(hand ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
 		}
 	}
 
 	private void selectCam(int i) {
-		if (i != game.getCurrentCam() && game.selectCam(i)) staticOverlay.pulse(0.3);
+		if (i != game.getCurrentCam() && game.selectCam(i)) {
+			staticOverlay.pulse(0.3);
+			sound.play(SoundManager.Sound.CAM_CHANGE);
+		}
 	}
 
 	private void restart() {
@@ -262,6 +334,10 @@ public class Main extends JPanel {
 		scrollX = maxScroll / 2;
 		flipAnim.setTarget(false, true);
 		panelAnim.setTarget(false, true);
+		sound.stopAll();
+		wasWallActive = wasBlackout = wasRebooting = wasOver = false;
+		lastWallHold = 0;
+		sound.play(SoundManager.Sound.RAIN);
 	}
 
 	// ================= Input =================
@@ -284,21 +360,31 @@ public class Main extends JPanel {
 			return;
 		}
 		if (game.isMonitorUp() && flipAnim.isOpen()) {
-			if (wallRect.contains(x, y)) game.deployWall();
+			if (closeRect.contains(x, y)) toggleCameras();
+			else if (wallRect.contains(x, y)) game.startWall(); // hold the mouse to keep it up
 			else if (fixRect.contains(x, y)) game.fixPipe();
 			else {
 				int cam = hitCamSpot(x, y);
 				if (cam >= 0) selectCam(cam);
 			}
 		} else if (!game.isMonitorUp() && flipAnim.isClosed()) {
-			if (game.isWindowBroken() && patchRect.contains(x, y)) game.patchWindow();
+			if (tvUsable() && tvRect().contains(x, y)) toggleCameras();
+			else if (game.isWindowBroken() && patchRect.contains(x, y)) game.patchWindow();
 			else if (panelAnim.isOpen() && panelRect().contains(x + scrollX, y)) game.reboot();
 		}
 	}
 
 	private void bindKeys() { // keyboard shortcuts, handy for testing
-		bindKey("SPACE", () -> flipMonitor());
-		bindKey("W", () -> game.deployWall());
+		bindKey("SPACE", () -> toggleCameras());
+		bindKey("W", () -> { // hold W to hold the wall
+			if (!wallKeyDown) {
+				wallKeyDown = true;
+				game.startWall();
+			}
+		}, () -> {
+			wallKeyDown = false;
+			game.stopWall();
+		});
 		bindKey("F", () -> game.fixPipe());
 		bindKey("P", () -> game.patchWindow());
 		bindKey("R", () -> game.reboot());
@@ -313,6 +399,20 @@ public class Main extends JPanel {
 			final int idx = i;
 			bindKey(String.valueOf(i + 1), () -> selectCam(idx));
 		}
+	}
+
+	/** OVERLOADED: key that does something when pressed AND when released (hold-to-use). */
+	private void bindKey(String key, Runnable onPress, Runnable onRelease) {
+		bindKey(key, onPress);
+		String rel = "released " + key;
+		getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(rel), rel);
+		getActionMap().put(rel, new AbstractAction() {
+			private static final long serialVersionUID = 1L;
+
+			public void actionPerformed(ActionEvent e) {
+				onRelease.run();
+			}
+		});
 	}
 
 	private void bindKey(String key, Runnable r) {
@@ -371,7 +471,6 @@ public class Main extends JPanel {
 			drawFlipping(g, p);
 		}
 		drawHud(g);
-		UI.flipBar(g, flipRect, flipRect.contains(mouseX, mouseY));
 	}
 
 	/**
@@ -429,6 +528,7 @@ public class Main extends JPanel {
 			g.fillRect(0, 0, W, H);
 		}
 		drawRebootPanel(g, x0);
+		drawTvHint(g);
 
 		if (game.isWindowBroken()) {
 			UI.textCenter(g, "WINDOW SHATTERED - rain is blowing in", W / 2, 185, 22, new Color(255, 70, 70));
@@ -444,6 +544,19 @@ public class Main extends JPanel {
 		Color arrow = new Color(255, 255, 255, 120);
 		if (scrollX > 1) UI.text(g, "\u25C0", 14, H / 2, 56, arrow);
 		if (scrollX < maxScroll - 1) UI.text(g, "\u25B6", W - 70, H / 2, 56, arrow);
+	}
+
+	/** A faint pulsing outline on the TV so players know it is clickable; brighter on hover. */
+	private void drawTvHint(Graphics2D g) {
+		if (!tvUsable()) return;
+		Rectangle2D.Double r = tvRect();
+		boolean hover = r.contains(mouseX, mouseY);
+		int alpha = hover ? 235 : (int) (60 + 50 * Math.sin(clock * 3));
+		g.setColor(new Color(255, 255, 255, alpha));
+		g.setStroke(new BasicStroke(hover ? 4 : 2));
+		g.drawRect((int) r.x, (int) r.y, (int) r.width, (int) r.height);
+		g.setStroke(new BasicStroke(1));
+		if (hover) UI.textCenter(g, "CLICK TO OPEN CAMERAS", (int) r.getCenterX(), (int) r.y - 14, 18, Color.WHITE);
 	}
 
 	/** The power panel: a metal cover lifts away (panelAnim) when you pan to it. */
@@ -523,10 +636,10 @@ public class Main extends JPanel {
 		g.setColor(new Color(40, 110, 200, 120));
 		g.fillRect(0, H - waterH, W, waterH);
 
-		if (a.hasWall()) {
+		if (game.getWallTarget() == game.getCurrentCam()) { // wall is being held on this camera
 			g.setColor(new Color(170, 170, 170, 230));
 			g.fillRect(0, H - 250, W, 24);
-			UI.text(g, "FLOOD WALL  " + (int) a.getWallTimeLeft() + "s", 55, H - 232, 16, Color.BLACK);
+			UI.text(g, "FLOOD WALL HOLDING  " + String.format("%.1f", game.getWallHoldLeft()) + "s", 55, H - 232, 16, Color.BLACK);
 		}
 
 		// Security-camera static: light grain on a live feed, solid static on a dead one.
@@ -549,13 +662,49 @@ public class Main extends JPanel {
 
 		// area name above the map, like "Show Stage" in FNAF 1
 		UI.textRight(g, a.getName(), RIGHT_EDGE, mapY - 44, 34, Color.WHITE);
-		UI.textRight(g, "FLOOD " + (int) a.getLevel() + "%  -  " + a.getTerrainLabel(), RIGHT_EDGE, mapY - 14, 18,
+		UI.textRight(g, "FLOOD " + (int) a.getLevel() + "%  " + floodStatus(a) + "  -  " + a.getTerrainLabel(), RIGHT_EDGE, mapY - 14, 18,
 				new Color(150, 200, 255));
 
 		boolean act = !game.isBusy() && !game.isBlackout();
-		UI.box(g, wallRect, "FLOOD WALL (W)", act && !a.isFlooded() && !a.hasWall());
+		drawWallButton(g, a, act);
+		UI.box(g, closeRect, "CLOSE CAMERAS (SPACE)");
 		UI.box(g, fixRect, "FIX PIPE (F)", act && a.isPipeBurst());
 		drawMap(g);
+	}
+
+	private String floodStatus(Area a) {
+		if (a.isFlooded()) return "FLOODED";
+		if (game.getWallTarget() == game.getCurrentCam()) return "WALL HOLDING";
+		if (a.isPaused()) return "PAUSED " + (int) Math.ceil(a.getPauseLeft()) + "s";
+		if (a.isActive() || a.isPipeBurst()) return "RISING";
+		return "DRY";
+	}
+
+	/** Hold-to-use button with a bar: remaining hold time while held, recharge progress otherwise. */
+	private void drawWallButton(Graphics2D g, Area a, boolean act) {
+		String label;
+		double frac;
+		Color bar;
+		if (game.isWallActive()) {
+			label = "HOLDING  " + String.format("%.1f", game.getWallHoldLeft()) + "s";
+			frac = game.getWallHoldLeft() / FloodWall.MAX_HOLD;
+			bar = new Color(80, 160, 255);
+		} else if (!game.isWallReady()) {
+			label = "RECHARGING  " + (int) Math.ceil(game.getWallCooldownLeft()) + "s";
+			frac = 1 - game.getWallCooldownLeft() / FloodWall.COOLDOWN;
+			bar = new Color(150, 150, 150);
+		} else {
+			label = "HOLD: FLOOD WALL (W)";
+			frac = 1;
+			bar = new Color(40, 200, 80);
+		}
+		boolean enabled = game.isWallActive() || (act && game.isWallReady() && !a.isFlooded());
+		UI.box(g, wallRect, label, enabled);
+		int bx = wallRect.x + 4, by = wallRect.y + wallRect.height - 9, bw = wallRect.width - 8;
+		g.setColor(new Color(0, 0, 0, 160));
+		g.fillRect(bx, by, bw, 5);
+		g.setColor(bar);
+		g.fillRect(bx, by, (int) (bw * Math.max(0, Math.min(1, frac))), 5);
 	}
 
 	private void drawMap(Graphics2D g) {

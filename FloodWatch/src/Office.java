@@ -6,7 +6,7 @@
 public class Office {
 	public enum Task { NONE, PATCH, FIX, REBOOT }
 
-	public static final double WALL_COST = 3.0; // % power to deploy a wall
+	public static final double WALL_DRAIN = 0.30; // % power per second while the flood wall is held
 	public static final double REBOOT_GAIN = 25.0; // % power restored by a reboot
 
 	private boolean monitorUp = false;
@@ -97,11 +97,11 @@ public class Office {
 		return done;
 	}
 
-	/** % power drained per second: base load + monitor + each active wall. */
+	/** % power drained per second: base load + monitor + the flood wall while it is held. */
 	public double getDrainPerSecond(int wallsUp) {
 		double d = 0.07;
 		if (monitorUp) d += 0.12;
-		return d + 0.08 * wallsUp;
+		return d + WALL_DRAIN * wallsUp;
 	}
 
 	/** Number of power-using devices (for the Usage bar). */
