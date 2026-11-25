@@ -764,7 +764,10 @@ public class Main extends JPanel {
 		SwingUtilities.invokeLater(() -> {
 			JFrame f = new JFrame("FloodWatch");
 			f.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-			f.setContentPane(new Main());
+			f.setContentPane(new MainMenu(() -> {
+				f.setContentPane(new Main()); // NEW GAME: swap the menu for the game
+				f.revalidate();
+			}));
 			f.pack();
 			f.setLocationRelativeTo(null);
 			f.setVisible(true);
