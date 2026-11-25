@@ -135,6 +135,7 @@ public class Main extends JPanel {
 		bindKeys();
 
 		sound.play(SoundManager.Sound.RAIN);
+		sound.play(SoundManager.Sound.FLOOD);
 		new Timer(16, e -> step()).start(); // ~60 fps
 	}
 

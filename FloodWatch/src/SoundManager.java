@@ -9,7 +9,7 @@ import java.util.Map;
 public class SoundManager {
 
     public enum Sound {
-        RAIN, WALL_UP, WALL_DOWN, WALL_EXHAUSTED, THUNDER, BLACKOUT, RESTORED, CAM_CHANGE
+        RAIN, FLOOD,  WALL_UP, WALL_DOWN, WALL_EXHAUSTED, THUNDER, BLACKOUT, RESTORED, CAM_CHANGE
     }
 
     // ENCAPSULATION: nobody outside this class can add, remove or replace sounds
@@ -17,7 +17,8 @@ public class SoundManager {
 
     public SoundManager() {
         // ---- change file names and volumes (0.0 to 1.0) here ----
-        sounds.put(Sound.RAIN, new AmbientSound("rain.wav", 0.5));
+        sounds.put(Sound.RAIN, new AmbientSound("rain.wav", 0.7));
+        sounds.put(Sound.FLOOD, new AmbientSound("flood.wav", 0.05));
 
         sounds.put(Sound.WALL_UP, new SoundEffect("wall_up.wav", 1.0));
         sounds.put(Sound.WALL_DOWN, new SoundEffect("wall_down.wav", 1.0));
