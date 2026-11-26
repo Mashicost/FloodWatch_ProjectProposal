@@ -14,6 +14,12 @@ import java.util.Random;
  *  - When the river reaches 100 % it overflows and the flood spreads: every other area starts rising.
  *  - A burst pipe also starts an area flooding on its own (3x speed) until fixed.
  *  - You lose when every area is fully flooded; you win by surviving until 6 AM.
+ *
+ * FLOOD WALL MALFUNCTION (works like the audio lures in FNAF 3)
+ *  - The walls have "health" that starts at WALL_HEALTH_MAX each night.
+ *  - Every time you raise the wall, the health drops by the night number (Night 1: never drops).
+ *  - When a press would take it to 0 or below, the walls malfunction and that press does nothing.
+ *  - "reboot flood walls" in the system menu takes WALLS_REBOOT_TIME seconds and restores full health.
  */
 public class FloodEngine {
 	// ---- Tunables (balance here) ----
@@ -25,6 +31,8 @@ public class FloodEngine {
 	public static final double BASE_RATE = 0.52; // % per second at 12 AM
 	public static final double RATE_PER_HOUR = 0.22; // extra % per second for every hour that passes
 	public static final double DEFAULT_TICK = 0.1;
+	public static final double WALL_HEALTH_MAX = 10; // like "Audio Health" in FNAF 3
+	public static final double WALLS_REBOOT_TIME = 5; // seconds the walls are offline while rebooting
 
 	private final List<Area> areas = new ArrayList<Area>();
 	private final List<Hazard> hazards = new ArrayList<Hazard>();
@@ -32,7 +40,11 @@ public class FloodEngine {
 	private final FloodWall wall = new FloodWall();
 	private final Random rng = new Random();
 	private final double difficulty; // 1.0 = normal
+	private final int night; // 1..5, also how much each wall press wears the walls
 	private int wallTarget = -1; // which camera the wall is currently holding
+	private double wallHealth = WALL_HEALTH_MAX;
+	private boolean wallsFailed = false;
+	private double wallsRebootLeft = 0;
 	private double elapsed = 0;
 	private boolean won = false;
 	private boolean lost = false;
@@ -40,14 +52,20 @@ public class FloodEngine {
 	private double alertTime = 0;
 
 
-	/** OVERLOADED constructor: normal difficulty. */
+	/** OVERLOADED constructor: normal difficulty, Night 1. */
 	public FloodEngine() {
 		this(1.0);
 	}
 
-	/** OVERLOADED constructor: custom difficulty multiplier. */
+	/** OVERLOADED constructor: custom difficulty multiplier, Night 1. */
 	public FloodEngine(double difficulty) {
+		this(difficulty, 1);
+	}
+
+	/** OVERLOADED constructor: custom difficulty and night number (1-5). */
+	public FloodEngine(double difficulty, int night) {
 		this.difficulty = difficulty;
+		this.night = Math.max(1, Math.min(5, night));
 		areas.add(new Area("RUBBLE LOT", "cam1.png")); // CAM 1 top-left
 		areas.add(new Area("GREEN HOUSE", "cam2.png")); // CAM 2 top-right
 		areas.add(new LowLyingArea("RIVER", "cam3.png")); // CAM 3 river (flood source)
@@ -76,6 +94,10 @@ public class FloodEngine {
 
 	public Area getCurrentArea() {
 		return areas.get(office.getCurrentCam());
+	}
+
+	public int getNight() {
+		return night;
 	}
 
 	public boolean isMonitorUp() {
@@ -134,6 +156,24 @@ public class FloodEngine {
 	/** Camera index the wall is holding, or -1 if it is not active. */
 	public int getWallTarget() {
 		return wall.isActive() ? wallTarget : -1;
+	}
+
+	/** True once the walls have malfunctioned; they stay offline until rebooted. */
+	public boolean areWallsFailed() {
+		return wallsFailed;
+	}
+
+	public boolean isRebootingWalls() {
+		return wallsRebootLeft > 0;
+	}
+
+	public double getWallsRebootLeft() {
+		return wallsRebootLeft;
+	}
+
+	/** Remaining wall health (0..WALL_HEALTH_MAX). The player is never shown this, it is for debugging. */
+	public double getWallHealth() {
+		return wallHealth;
 	}
 
 	public boolean isWon() {
@@ -215,6 +255,7 @@ public class FloodEngine {
 			return;
 		}
 		updateTask(dt);
+		updateWallReboot(dt);
 		updateWall(dt);
 		updateFlood(dt);
 		updatePower(dt);
@@ -240,6 +281,18 @@ public class FloodEngine {
 				break;
 			default:
 				break;
+		}
+	}
+
+	/** Counts down the flood wall reboot; when it finishes the walls are fully repaired. */
+	private void updateWallReboot(double dt) {
+		if (wallsRebootLeft <= 0) return;
+		wallsRebootLeft -= dt;
+		if (wallsRebootLeft <= 0) {
+			wallsRebootLeft = 0;
+			wallHealth = WALL_HEALTH_MAX;
+			wallsFailed = false;
+			raise("FLOOD WALLS BACK ONLINE");
 		}
 	}
 
@@ -331,11 +384,22 @@ public class FloodEngine {
 		return false;
 	}
 
-	/** OVERLOADED: start holding the flood wall on the camera currently being viewed. */
+	/**
+	 * OVERLOADED: start holding the flood wall on the camera currently being viewed.
+	 * Each press wears the walls by the night number; the press that would use them up malfunctions instead.
+	 */
 	public boolean startWall() {
 		if (!canAct() || office.isBlackout() || !office.isMonitorUp()) return false;
 		if (getCurrentArea().isFlooded()) return false;
+		if (wallsFailed || wallsRebootLeft > 0) return false; // offline or rebooting
+		if (night > 1 && wall.isReady() && wallHealth - night <= 0) { // this press would wear them out
+			wallHealth = 0;
+			wallsFailed = true;
+			raise("FLOOD WALL MALFUNCTION - REBOOT THE FLOOD WALLS", 5);
+			return false;
+		}
 		if (!wall.start()) return false; // already held, or still recharging
+		if (night > 1) wallHealth -= night; // Night 1: the walls never wear out
 		wallTarget = office.getCurrentCam();
 		return true;
 	}
@@ -357,6 +421,18 @@ public class FloodEngine {
 		if (!wall.isActive()) return;
 		wall.release();
 		if (wallTarget >= 0) areas.get(wallTarget).pauseFlood();
+	}
+
+	/** Can the player reboot the flood walls right now? */
+	public boolean canRebootWalls() {
+		return canAct() && !office.isBlackout() && !wall.isActive() && wallsRebootLeft <= 0;
+	}
+
+	/** Reboot the flood walls from the system menu: offline for WALLS_REBOOT_TIME s, then fully repaired. */
+	public boolean rebootWalls() {
+		if (!canRebootWalls()) return false;
+		wallsRebootLeft = WALLS_REBOOT_TIME;
+		return true;
 	}
 
 	/** Patch the window with wood (booth view only). */

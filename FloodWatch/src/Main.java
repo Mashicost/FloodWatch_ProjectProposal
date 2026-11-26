@@ -8,12 +8,13 @@ import javax.imageio.ImageIO;
 import javax.swing.*;
 
 /**
- * FNAF-style UI.
+ * FNAF 3 style UI.
  *  - Office: wide image that pans when the mouse is near the left/right edge.
- *            Pan fully right and the power panel's cover lifts open; click REBOOT.
+ *            Pan fully right and an arrow button fades in; click it and the SYSTEM RESTART menu
+ *            flips in from the right (reboot power / reboot flood walls / exit).
  *  - Cameras: click the TV on the desk to open them (animated); click CLOSE or press SPACE to put them away.
  *            Click a camera on the map to switch to it (its cone lights up).
- *  - F11 toggles full screen, ESC leaves it.
+ *  - F11 toggles full screen, ESC closes the menu or leaves full screen.
  *
  * Everything is drawn on a fixed LOGICAL canvas (W x H) scaled to the window (letterboxed).
  * Talks to FloodEngine only through its public getters/actions (encapsulation).
@@ -25,24 +26,33 @@ public class Main extends JPanel {
 	// ---- Logical canvas ----
 	private static final int W = 1280, H = 720;
 	private static final int FRAME_INSET = 26; // white camera frame
-	private static final int RIGHT_EDGE = W - 52; // right-aligned HUD text
+	private static final int RIGHT_EDGE = W - 52; // right-aligned text on the camera screen
+	private static final int HUD_RIGHT = W - 150; // right edge of the clock; leaves room for the arrow button
 
 	// ---- Office panning ----
 	private static final double OFFICE_MIN_WIDTH = 1.25; // zoom just enough to allow panning
 	private static final double OFFICE_V_ANCHOR = 0.6;
-	private static final int PANEL_ROOM = 340; // extra dark wall to the right of the art that holds the power panel
 	private static final double PAN_SPEED = 800;
 	private static final double EDGE = 0.25;
 
 	// ---- Animations (seconds) ----
 	private static final double FLIP_TIME = 0.32;
-	private static final double PANEL_TIME = 0.45;
-	private static final double PANEL_OPEN_ZONE = 80; // px from the right end that opens the panel
+	private static final double PANEL_TIME = 0.35; // system menu flipping in from the right
+	private static final double ARROW_TIME = 0.25; // arrow button fading in at the right end
 
 	// ---- Camera TV hotspot, in OFFICE IMAGE pixels: x, y, width, height (the CRT on the desk).
 	// If you change the office art, change these numbers to wherever the TV is in the new image.
 	private static final int[] TV_IMG = { 580, 595, 255, 210 };
 	private final Rectangle closeRect = new Rectangle(W / 2 - 130, H - 62, 260, 44);
+
+	// ---- System menu (opened from the arrow at the right end of the office) ----
+	private static final int MENU_W = 390, MENU_H = 340;
+	private static final String[] MENU_LABELS = { "reboot power", "reboot flood walls", "exit" };
+	private static final int[] MENU_BASE = { 150, 186, 250 }; // text baselines inside the menu
+	private final Rectangle menuRect = new Rectangle(W - MENU_W, 290, MENU_W, MENU_H);
+	private final Rectangle arrowRect = new Rectangle(W - 98, H / 2 - 125, 80, 250);
+	private final BufferedImage menuBuf = new BufferedImage(MENU_W, MENU_H, BufferedImage.TYPE_INT_ARGB);
+	private boolean menuOpen = false;
 
 	// ---- Camera map (hotspot centres in map image pixel coordinates, 362x464) ----
 	private static final int MAP_IMG_W = 362, MAP_IMG_H = 464, MAP_DRAW_H = 320, SPOT_R = 26;
@@ -68,6 +78,7 @@ public class Main extends JPanel {
 	private final StaticOverlay staticOverlay = new StaticOverlay();
 	private final Animation flipAnim = new Animation(FLIP_TIME, Animation.Easing.EASE_IN_OUT);
 	private final Animation panelAnim = new Animation(PANEL_TIME, Animation.Easing.EASE_OUT);
+	private final Animation arrowAnim = new Animation(ARROW_TIME, Animation.Easing.EASE_OUT);
 	private final BufferedImage flipBuf = new BufferedImage(W, H, BufferedImage.TYPE_INT_RGB);
 
 	private final double officeDrawW, officeDrawH, officeScale;
@@ -108,7 +119,7 @@ public class Main extends JPanel {
 		officeScale = scale;
 		officeDrawW = iw * scale;
 		officeDrawH = ih * scale;
-		maxScroll = Math.max(0, officeDrawW + PANEL_ROOM - W);
+		maxScroll = Math.max(0, officeDrawW - W);
 		scrollX = maxScroll / 2;
 
 		addMouseMotionListener(new MouseMotionAdapter() {
@@ -135,7 +146,6 @@ public class Main extends JPanel {
 		bindKeys();
 
 		sound.play(SoundManager.Sound.RAIN);
-		sound.play(SoundManager.Sound.FLOOD);
 		new Timer(16, e -> step()).start(); // ~60 fps
 	}
 
@@ -264,18 +274,24 @@ public class Main extends JPanel {
 		lastWallHold = wall ? game.getWallHoldLeft() : 0;
 	}
 
+	private boolean atRightEnd() {
+		return scrollX >= maxScroll - 1;
+	}
+
 	/** The engine decides the state; the animations just chase it smoothly. */
 	private void updateAnimations(double dt) {
+		if (game.isOver() || game.isMonitorUp()) menuOpen = false;
 		flipAnim.setTarget(game.isMonitorUp());
 		flipAnim.update(dt);
-		boolean atPanel = !game.isMonitorUp() && scrollX >= maxScroll - PANEL_OPEN_ZONE;
-		panelAnim.setTarget(atPanel);
+		panelAnim.setTarget(menuOpen);
 		panelAnim.update(dt);
+		arrowAnim.setTarget(atRightEnd() && !menuOpen && !game.isMonitorUp() && !game.isOver());
+		arrowAnim.update(dt);
 	}
 
 	/** Mouse near the left/right edge scrolls the office. Faster the closer to the edge. */
 	private void updatePan(double dt) {
-		if (game.isMonitorUp() || game.isOver()) return;
+		if (game.isMonitorUp() || game.isOver() || menuOpen) return;
 		double edgePx = W * EDGE;
 		if (mouseX < edgePx) {
 			scrollX -= PAN_SPEED * dt * (1 - mouseX / edgePx);
@@ -285,9 +301,9 @@ public class Main extends JPanel {
 		scrollX = Math.max(0, Math.min(maxScroll, scrollX));
 	}
 
-	/** Opens or closes the cameras (ignored while the flip animation is still running). */
+	/** Opens or closes the cameras (ignored while an animation is running or the menu is open). */
 	private void toggleCameras() {
-		if (flipAnim.isAnimating()) return;
+		if (flipAnim.isAnimating() || menuOpen || !panelAnim.isClosed()) return;
 		if (game.toggleMonitor() && game.isMonitorUp()) staticOverlay.pulse(0.25);
 	}
 
@@ -299,7 +315,14 @@ public class Main extends JPanel {
 	}
 
 	private boolean tvUsable() {
-		return !game.isOver() && !game.isMonitorUp() && flipAnim.isClosed() && !game.isBlackout() && !game.isBusy();
+		return !game.isOver() && !game.isMonitorUp() && flipAnim.isClosed() && !game.isBlackout() && !game.isBusy()
+				&& !menuOpen && panelAnim.isClosed();
+	}
+
+	/** The arrow only works once it has (almost) finished fading in at the right end of the office. */
+	private boolean arrowUsable() {
+		return !game.isOver() && !game.isMonitorUp() && flipAnim.isClosed() && !menuOpen && panelAnim.isClosed()
+				&& arrowAnim.getProgress() > 0.6;
 	}
 
 	/** Hand cursor over anything clickable. */
@@ -310,9 +333,14 @@ public class Main extends JPanel {
 				hand = closeRect.contains(mouseX, mouseY) || wallRect.contains(mouseX, mouseY)
 						|| fixRect.contains(mouseX, mouseY) || hitCamSpot(mouseX, mouseY) >= 0;
 			} else if (!game.isMonitorUp() && flipAnim.isClosed()) {
-				hand = (tvUsable() && tvRect().contains(mouseX, mouseY))
-						|| (game.isWindowBroken() && patchRect.contains(mouseX, mouseY))
-						|| (panelAnim.isOpen() && panelRect().contains(mouseX + scrollX, mouseY));
+				if (menuOpen) {
+					int i = menuHit(mouseX, mouseY);
+					hand = panelAnim.isOpen() && i >= 0 && menuEnabled(i);
+				} else {
+					hand = (arrowUsable() && arrowRect.contains(mouseX, mouseY))
+							|| (tvUsable() && tvRect().contains(mouseX, mouseY))
+							|| (game.isWindowBroken() && patchRect.contains(mouseX, mouseY));
+				}
 			}
 		} else {
 			hand = restartRect.contains(mouseX, mouseY);
@@ -333,19 +361,84 @@ public class Main extends JPanel {
 	private void restart() {
 		game = new FloodEngine();
 		scrollX = maxScroll / 2;
+		menuOpen = false;
 		flipAnim.setTarget(false, true);
 		panelAnim.setTarget(false, true);
+		arrowAnim.setTarget(false, true);
 		sound.stopAll();
 		wasWallActive = wasBlackout = wasRebooting = wasOver = false;
 		lastWallHold = 0;
 		sound.play(SoundManager.Sound.RAIN);
 	}
 
-	// ================= Input =================
-	private Rectangle2D.Double panelRect() { // reboot panel in office WORLD coordinates
-		return new Rectangle2D.Double(officeDrawW + 40, 250, 260, 300);
+	// ================= System menu =================
+	private Rectangle menuItemRect(int i) {
+		return new Rectangle(menuRect.x + 16, menuRect.y + MENU_BASE[i] - 26, MENU_W - 32, 36);
 	}
 
+	/** Index of the menu row under the point, or -1. */
+	private int menuHit(int x, int y) {
+		for (int i = 0; i < MENU_LABELS.length; i++) {
+			if (menuItemRect(i).contains(x, y)) return i;
+		}
+		return -1;
+	}
+
+	private boolean menuEnabled(int i) {
+		switch (i) {
+			case 0:
+				return !game.isBusy();
+			case 1:
+				return game.canRebootWalls();
+			default:
+				return true;
+		}
+	}
+
+	private String menuLabel(int i) {
+		if (i == 0 && game.getTask() == Office.Task.REBOOT) {
+			return "rebooting... " + (int) Math.ceil(game.getTaskTimeLeft()) + "s";
+		}
+		if (i == 1 && game.isRebootingWalls()) {
+			return "rebooting... " + (int) Math.ceil(game.getWallsRebootLeft()) + "s";
+		}
+		return MENU_LABELS[i];
+	}
+
+	private String[] menuHint(int i) {
+		switch (i) {
+			case 0:
+				return new String[] { "+25% POWER", "FLOOD RISES FASTER WHILE REBOOTING" };
+			case 1:
+				if (game.isRebootingWalls()) return new String[] { "FLOOD WALLS ARE OFFLINE", "UNTIL THE REBOOT FINISHES" };
+				if (game.areWallsFailed()) {
+					return new String[] { "FLOOD WALLS MALFUNCTIONED",
+							"REBOOT TO RESTORE THEM (" + (int) FloodEngine.WALLS_REBOOT_TIME + "s)" };
+				}
+				return new String[] { "RESTORES THE FLOOD WALLS",
+						"OFFLINE FOR " + (int) FloodEngine.WALLS_REBOOT_TIME + "s WHILE REBOOTING" };
+			default:
+				return new String[0];
+		}
+	}
+
+	private void handleMenuClick(int x, int y) {
+		int i = menuHit(x, y);
+		if (i < 0 || !menuEnabled(i)) return;
+		switch (i) {
+			case 0:
+				game.reboot(); // the menu stays open so you can watch the progress
+				break;
+			case 1:
+				game.rebootWalls();
+				break;
+			default:
+				menuOpen = false;
+				break;
+		}
+	}
+
+	// ================= Input =================
 	private int hitCamSpot(int x, int y) {
 		for (int i = 0; i < CAM_SPOTS.length && i < game.getAreaCount(); i++) {
 			double cx = mapX + CAM_SPOTS[i][0] * mapScale;
@@ -369,9 +462,15 @@ public class Main extends JPanel {
 				if (cam >= 0) selectCam(cam);
 			}
 		} else if (!game.isMonitorUp() && flipAnim.isClosed()) {
-			if (tvUsable() && tvRect().contains(x, y)) toggleCameras();
-			else if (game.isWindowBroken() && patchRect.contains(x, y)) game.patchWindow();
-			else if (panelAnim.isOpen() && panelRect().contains(x + scrollX, y)) game.reboot();
+			if (menuOpen) {
+				if (panelAnim.isOpen()) handleMenuClick(x, y);
+			} else if (arrowUsable() && arrowRect.contains(x, y)) {
+				menuOpen = true;
+			} else if (tvUsable() && tvRect().contains(x, y)) {
+				toggleCameras();
+			} else if (game.isWindowBroken() && patchRect.contains(x, y)) {
+				game.patchWindow();
+			}
 		}
 	}
 
@@ -394,7 +493,8 @@ public class Main extends JPanel {
 		});
 		bindKey("F11", () -> toggleFullscreen());
 		bindKey("ESCAPE", () -> {
-			if (fullscreen) toggleFullscreen();
+			if (menuOpen) menuOpen = false;
+			else if (fullscreen) toggleFullscreen();
 		});
 		for (int i = 0; i < CAM_SPOTS.length; i++) {
 			final int idx = i;
@@ -512,12 +612,6 @@ public class Main extends JPanel {
 			g.setPaint(new GradientPaint(0, 0, new Color(15, 20, 28), 0, H, new Color(35, 40, 50)));
 			g.fillRect(0, 0, W, H);
 		}
-		// dark alcove to the right of the art, where the power panel lives
-		int edge = x0 + (int) officeDrawW;
-		g.setPaint(new GradientPaint(edge - 90, 0, new Color(30, 32, 36, 0), edge, 0, new Color(30, 32, 36)));
-		g.fillRect(edge - 90, 0, 90, H);
-		g.setPaint(new GradientPaint(edge, 0, new Color(30, 32, 36), edge + PANEL_ROOM, 0, new Color(12, 13, 16)));
-		g.fillRect(edge, 0, PANEL_ROOM + 2, H);
 
 		int waterH = (int) (H * 0.7 * game.getWaterLevel() / 100.0);
 		g.setColor(new Color(40, 110, 200, 130));
@@ -528,23 +622,20 @@ public class Main extends JPanel {
 			g.setColor(new Color(0, 0, 0, 215));
 			g.fillRect(0, 0, W, H);
 		}
-		drawRebootPanel(g, x0);
 		drawTvHint(g);
+		drawArrow(g);
+		drawMenu(g);
 
 		if (game.isWindowBroken()) {
 			UI.textCenter(g, "WINDOW SHATTERED - rain is blowing in", W / 2, 185, 22, new Color(255, 70, 70));
 			UI.box(g, patchRect, "PATCH WINDOW (P)", !game.isBusy());
 		}
 		if (game.isBlackout()) {
-			UI.textCenter(g, "BLACKOUT - PAN RIGHT TO THE POWER PANEL", W / 2, 225, 24, new Color(255, 70, 70));
+			UI.textCenter(g, "BLACKOUT - REBOOT POWER FROM THE MENU AT THE RIGHT", W / 2, 225, 24, new Color(255, 70, 70));
 		}
 		if (game.getTask() == Office.Task.PATCH) {
 			UI.textCenter(g, "PATCHING WINDOW... " + (int) Math.ceil(game.getTaskTimeLeft()) + "s", W / 2, H / 2, 26, Color.ORANGE);
 		}
-		// edge arrows show which way you can pan
-		Color arrow = new Color(255, 255, 255, 120);
-		if (scrollX > 1) UI.text(g, "\u25C0", 14, H / 2, 56, arrow);
-		if (scrollX < maxScroll - 1) UI.text(g, "\u25B6", W - 70, H / 2, 56, arrow);
 	}
 
 	/** A faint pulsing outline on the TV so players know it is clickable; brighter on hover. */
@@ -560,66 +651,96 @@ public class Main extends JPanel {
 		if (hover) UI.textCenter(g, "CLICK TO OPEN CAMERAS", (int) r.getCenterX(), (int) r.y - 14, 18, Color.WHITE);
 	}
 
-	/** The power panel: a metal cover lifts away (panelAnim) when you pan to it. */
-	private void drawRebootPanel(Graphics2D g, int x0) {
-		Rectangle2D.Double pr = panelRect();
-		int px = (int) (pr.x + x0), py = (int) pr.y, pw = (int) pr.width, ph = (int) pr.height;
-		if (px > W || px + pw < 0) return; // off-screen
+	/** The arrow button: only visible once the office is scrolled all the way right; it slides in and fades up. */
+	private void drawArrow(Graphics2D g) {
+		double v = arrowAnim.getProgress();
+		if (v <= 0) return;
+		boolean hover = arrowRect.contains(mouseX, mouseY);
+		double pulse = hover ? 1.0 : 0.72 + 0.18 * Math.sin(clock * 3);
+		Color tint = game.isBlackout() ? new Color(255, 70, 70) : Color.WHITE; // red = you need the menu
+		Rectangle r = new Rectangle(arrowRect);
+		r.x += (int) ((1 - v) * 50);
+		UI.sideArrow(g, r, (float) (v * pulse), tint);
+	}
+
+	/**
+	 * The system restart menu. It is drawn flat into menuBuf while opening/closing and then blitted as
+	 * vertical strips hinged on the right edge of the screen, so it looks like it flips in from the right
+	 * (the free edge is shorter while it swings, a cheap perspective effect).
+	 */
+	private void drawMenu(Graphics2D g) {
 		double p = panelAnim.getProgress();
-		boolean needed = game.isBlackout();
-		boolean rebooting = game.getTask() == Office.Task.REBOOT;
-
-		g.setColor(new Color(18, 20, 24));
-		g.fillRect(px, py, pw, ph);
-
-		if (p > 0.15) { // contents fade in as the cover lifts
-			Composite old = g.getComposite();
-			float a = (float) Math.min(1, (p - 0.15) / 0.5);
-			g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, a));
-			UI.text(g, "POWER PANEL", px + 28, py + 40, 24, Color.WHITE);
-			UI.text(g, "Power left: " + (int) Math.ceil(game.getPower()) + "%", px + 28, py + 70, 17, Color.WHITE);
-
-			Rectangle btn = new Rectangle(px + 28, py + 90, pw - 56, 80);
-			boolean ok = !game.isBusy();
-			g.setColor(rebooting ? new Color(90, 70, 20) : needed ? new Color(185, 30, 30) : new Color(50, 90, 50));
-			if (!ok && !rebooting) g.setColor(Color.DARK_GRAY);
-			g.fillRect(btn.x, btn.y, btn.width, btn.height);
-			g.setColor(Color.WHITE);
-			g.drawRect(btn.x, btn.y, btn.width, btn.height);
-			UI.textCenter(g, rebooting ? "REBOOTING" : "REBOOT", btn.x + btn.width / 2, btn.y + 50, 24, Color.WHITE);
-
-			// segmented progress bar (FNAF 3 style)
-			double frac = rebooting ? 1 - game.getTaskTimeLeft() / FloodEngine.REBOOT_TIME : 0;
-			int segs = 10, sw = (pw - 56) / segs;
-			for (int s = 0; s < segs; s++) {
-				g.setColor(s < Math.round(frac * segs) ? new Color(235, 205, 20) : new Color(50, 50, 50));
-				g.fillRect(px + 28 + s * sw, py + 188, sw - 3, 20);
-			}
-			UI.text(g, "+25% power", px + 28, py + 242, 16, Color.WHITE);
-			UI.text(g, "flood rises faster", px + 28, py + 264, 16, Color.WHITE);
-			UI.text(g, "while rebooting", px + 28, py + 284, 16, Color.WHITE);
-			g.setComposite(old);
+		if (p <= 0) return;
+		if (p >= 1) {
+			Graphics2D mg = (Graphics2D) g.create();
+			mg.translate(menuRect.x, menuRect.y);
+			drawMenuContents(mg, true);
+			mg.dispose();
+			return;
 		}
+		Graphics2D bg = menuBuf.createGraphics();
+		bg.setComposite(AlphaComposite.Clear);
+		bg.fillRect(0, 0, MENU_W, MENU_H);
+		bg.setComposite(AlphaComposite.SrcOver);
+		quality(bg);
+		drawMenuContents(bg, false);
+		bg.dispose();
 
-		// the cover plate
-		int coverH = (int) Math.ceil(ph * (1 - p));
-		if (coverH > 0) {
-			g.setPaint(new GradientPaint(0, py, new Color(95, 98, 105), 0, py + ph, new Color(55, 58, 64)));
-			g.fillRect(px, py, pw, coverH);
-			g.setColor(new Color(20, 20, 20));
-			g.fillRect(px, py + coverH - 5, pw, 5); // lower lip
-			if (coverH > 70) {
-				g.setColor(new Color(30, 30, 30));
-				for (int i = 0; i < 4; i++) g.fillOval(px + (i % 2 == 0 ? 10 : pw - 22), py + 10 + (i / 2) * (coverH - 40), 12, 12);
-				UI.textCenter(g, "MAINTENANCE", px + pw / 2, py + coverH / 2 + 6, 20, new Color(235, 205, 20));
-			}
+		double vw = MENU_W * p; // visible width
+		double freeEdge = 0.55 + 0.45 * p; // height of the free (left) edge relative to the hinge
+		double cy = menuRect.y + MENU_H / 2.0;
+		int strip = 3;
+		for (double dx = 0; dx < vw; dx += strip) {
+			double t = dx / vw; // 0 = free edge, 1 = hinge on the right
+			double dh = MENU_H * (freeEdge + (1 - freeEdge) * t);
+			int sx0 = Math.min(MENU_W - 1, (int) (t * MENU_W));
+			int sx1 = Math.min(MENU_W, Math.max(sx0 + 1, (int) (Math.min(dx + strip, vw) / vw * MENU_W)));
+			int x0 = (int) Math.round(W - vw + dx);
+			int x1 = (int) Math.round(W - vw + Math.min(dx + strip, vw));
+			g.drawImage(menuBuf, x0, (int) Math.round(cy - dh / 2), x1, (int) Math.round(cy + dh / 2),
+					sx0, 0, sx1, MENU_H, null);
 		}
+	}
 
-		boolean blink = needed && ((int) (clock * 3) % 2 == 0);
-		g.setColor(blink || (needed && p > 0.9) ? Color.RED : new Color(150, 150, 150));
-		g.setStroke(new BasicStroke(4));
-		g.drawRect(px, py, pw, ph);
+	/** Menu artwork in local coordinates (0,0 = top-left of the menu). */
+	private void drawMenuContents(Graphics2D g, boolean interactive) {
+		g.setColor(new Color(34, 34, 34));
+		g.fillRect(0, 0, MENU_W, MENU_H);
+		g.setColor(new Color(118, 118, 118));
+		g.setStroke(new BasicStroke(8));
+		g.drawRect(4, 4, MENU_W - 8, MENU_H - 8);
 		g.setStroke(new BasicStroke(1));
+
+		boolean rebooting = game.getTask() == Office.Task.REBOOT;
+		boolean wallsRebooting = game.isRebootingWalls();
+		UI.text(g, "system restart", 28, 52, 22, Color.WHITE);
+
+		// the ">>" prompt grows while a reboot is in progress
+		int n = 2;
+		if (rebooting) n += (int) Math.round(10 * (1 - game.getTaskTimeLeft() / FloodEngine.REBOOT_TIME));
+		else if (wallsRebooting) n += (int) Math.round(10 * (1 - game.getWallsRebootLeft() / FloodEngine.WALLS_REBOOT_TIME));
+		StringBuilder prompt = new StringBuilder();
+		for (int i = 0; i < n; i++) prompt.append('>');
+		UI.text(g, prompt.toString(), 28, 84, 22, Color.WHITE);
+
+		int hover = interactive ? menuHit(mouseX, mouseY) : -1;
+		for (int i = 0; i < MENU_LABELS.length; i++) {
+			boolean on = menuEnabled(i);
+			Color c = on ? Color.WHITE : new Color(255, 255, 255, 90);
+			if ((i == 0 && rebooting) || (i == 1 && wallsRebooting)) c = new Color(235, 205, 20);
+			else if (i == 1 && game.areWallsFailed() && on) c = new Color(255, 70, 70); // malfunction: needs a reboot
+			UI.text(g, menuLabel(i), 28, MENU_BASE[i], 22, c);
+			if (i == hover && on && (int) (clock * 2) % 2 == 0) { // blinking block cursor like the FNAF 3 menu
+				g.setColor(Color.WHITE);
+				g.fillRect(MENU_W - 56, MENU_BASE[i] - 20, 14, 24);
+			}
+		}
+		if (hover >= 0) {
+			String[] hint = menuHint(hover);
+			for (int k = 0; k < hint.length; k++) {
+				UI.text(g, hint[k], 28, 292 + k * 22, 14, new Color(170, 170, 170));
+			}
+		}
 	}
 
 	// ---------- Cameras ----------
@@ -686,10 +807,19 @@ public class Main extends JPanel {
 		String label;
 		double frac;
 		Color bar;
+		boolean offline = game.areWallsFailed() || game.isRebootingWalls();
 		if (game.isWallActive()) {
 			label = "HOLDING  " + String.format("%.1f", game.getWallHoldLeft()) + "s";
 			frac = game.getWallHoldLeft() / FloodWall.MAX_HOLD;
 			bar = new Color(80, 160, 255);
+		} else if (game.isRebootingWalls()) {
+			label = "WALLS REBOOTING  " + (int) Math.ceil(game.getWallsRebootLeft()) + "s";
+			frac = 1 - game.getWallsRebootLeft() / FloodEngine.WALLS_REBOOT_TIME;
+			bar = new Color(235, 205, 20);
+		} else if (game.areWallsFailed()) {
+			label = "WALLS OFFLINE - REBOOT";
+			frac = 0;
+			bar = new Color(225, 35, 35);
 		} else if (!game.isWallReady()) {
 			label = "RECHARGING  " + (int) Math.ceil(game.getWallCooldownLeft()) + "s";
 			frac = 1 - game.getWallCooldownLeft() / FloodWall.COOLDOWN;
@@ -699,7 +829,7 @@ public class Main extends JPanel {
 			frac = 1;
 			bar = new Color(40, 200, 80);
 		}
-		boolean enabled = game.isWallActive() || (act && game.isWallReady() && !a.isFlooded());
+		boolean enabled = game.isWallActive() || (act && !offline && game.isWallReady() && !a.isFlooded());
 		UI.box(g, wallRect, label, enabled);
 		int bx = wallRect.x + 4, by = wallRect.y + wallRect.height - 9, bw = wallRect.width - 8;
 		g.setColor(new Color(0, 0, 0, 160));
@@ -729,20 +859,19 @@ public class Main extends JPanel {
 
 	// ---------- HUD (shared by office and cameras) ----------
 	private void drawHud(Graphics2D g) {
-		// top-centre: water level as a battery-style gauge (FNAF 2 homage)
-		UI.battery(g, W / 2 - 150, 44, 96, 40, game.getWaterLevel() / 100.0, new Color(60, 140, 230));
-		UI.text(g, "WATER " + (int) game.getWaterLevel() + "%", W / 2 - 32, 72, 20, Color.WHITE);
-
-		// top-right: clock and night
-		UI.textRight(g, game.getClockText(), RIGHT_EDGE, 88, 48, Color.WHITE);
-		UI.textRight(g, "Night 1", RIGHT_EDGE, 122, 22, Color.WHITE);
-
-		// bottom-left: power and usage
+		// top-left: lightning bolt + power %, usage bars underneath
 		int pw = (int) Math.ceil(game.getPower());
 		Color pc = pw <= 20 && ((int) (clock * 3) % 2 == 0) ? new Color(255, 70, 70) : Color.WHITE;
-		UI.text(g, "Power left: " + pw + "%", 55, H - 78, 26, pc);
-		UI.text(g, "Usage:", 55, H - 42, 26, Color.WHITE);
-		UI.usageBars(g, 175, H - 66, game.getUsage());
+		UI.bolt(g, 54, 94);
+		UI.text(g, pw + "%", 92, 134, 42, pc);
+		UI.usageBars(g, 54, 156, game.getUsage());
+
+		// top-right: vertical water tube next to the clock and night
+		UI.textRight(g, game.getClockText(), HUD_RIGHT, 136, 52, Color.WHITE);
+		UI.textRight(g, "Night " + game.getNight(), HUD_RIGHT, 181, 22, Color.WHITE);
+		int tubeW = 58, tubeH = 130;
+		int tubeX = HUD_RIGHT - UI.textWidth(g, "12 AM", 52) - 28 - tubeW; // fixed spot, so it doesn't jump each hour
+		UI.waterTube(g, tubeX, 70, tubeW, tubeH, game.getWaterLevel() / 100.0, clock * 2.5, new Color(72, 108, 255));
 
 		// alerts appear as a bordered box at the top centre (like the MUTE CALL button)
 		if (game.hasAlert()) {
@@ -764,14 +893,20 @@ public class Main extends JPanel {
 		SwingUtilities.invokeLater(() -> {
 			JFrame f = new JFrame("FloodWatch");
 			f.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-			f.setContentPane(new MainMenu(() -> {
-				f.setContentPane(new Main()); // NEW GAME: swap the menu for the game
-				f.revalidate();
-			}));
+			f.setContentPane(new MainMenu(() -> startGame(f))); // NEW GAME calls startGame
 			f.pack();
 			f.setLocationRelativeTo(null);
 			f.setVisible(true);
 			if (START_FULLSCREEN) setFullscreen(f, true);
 		});
+	}
+
+	/** Replaces the menu with the game inside the same window (keeps full screen if it is on). */
+	private static void startGame(JFrame f) {
+		Main game = new Main();
+		f.setContentPane(game);
+		f.revalidate();
+		f.repaint();
+		game.requestFocusInWindow();
 	}
 }

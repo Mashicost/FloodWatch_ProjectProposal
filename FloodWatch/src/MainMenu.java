@@ -24,7 +24,7 @@ public class MainMenu extends JPanel {
             "Click the TV to open the cameras.",
             "Hold W or the button to hold the flood wall.",
             "Fix burst pipes and patch the broken window.",
-            "Reboot at the power panel during a blackout.",
+            "Blackout or wall failure? Pan right, open the arrow menu and reboot.",
             "Survive until 6 AM." };
 
     private static final double BG_FPS = 12; // playback speed of the background frames

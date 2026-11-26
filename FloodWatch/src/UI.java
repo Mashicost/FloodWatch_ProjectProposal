@@ -1,10 +1,11 @@
 import java.awt.*;
+import java.awt.geom.Path2D;
 import java.io.InputStream;
 
 /**
- * Drawing helpers that give the UI a Five-Nights-at-Freddy's look:
- * pixel-ish text with a drop shadow, thin white outlined boxes, the translucent flip bar with
- * chevrons, green/yellow/red usage bars, a battery-style gauge and a white camera frame.
+ * Drawing helpers for the FNAF 3 inspired look:
+ * pixel-ish text with a drop shadow, thin white outlined boxes, the lightning-bolt power readout with
+ * usage bars, the vertical water tube, the right-edge arrow button and a white camera frame.
  *
  * Fonts: drop a .ttf at Resources/font.ttf and it is used everywhere automatically.
  * (Pixel fonts such as "Press Start 2P" or "VCR OSD Mono" look right; check each font's licence.)
@@ -74,20 +75,20 @@ public final class UI {
         textCenter(g, label, r.x + r.width / 2, ty, size, c);
     }
 
-    /** The wide translucent bar with chevrons that you hover to flip the monitor. */
-    public static void flipBar(Graphics2D g, Rectangle r, boolean hot) {
-        int a = hot ? 235 : 150;
-        g.setColor(new Color(0, 0, 0, 110));
-        g.fillRoundRect(r.x, r.y, r.width, r.height, 10, 10);
-        g.setStroke(new BasicStroke(2));
-        g.setColor(new Color(255, 255, 255, a));
-        g.drawRoundRect(r.x, r.y, r.width, r.height, 10, 10);
-        int cx = r.x + r.width / 2, cy = r.y + r.height / 2, half = r.width / 7;
-        for (int k = 0; k < 2; k++) { // two stacked, flat chevrons
-            int yy = cy - 10 + k * 9;
-            g.drawLine(cx - half, yy, cx, yy + 8);
-            g.drawLine(cx, yy + 8, cx + half, yy);
-        }
+    /**
+     * The tall rounded button with a chevron that sits on the right edge of the office.
+     * alpha fades it in/out; tint colours the outline and chevron (white, or red when power is out).
+     */
+    public static void sideArrow(Graphics2D g, Rectangle r, float alpha, Color tint) {
+        float a = Math.max(0f, Math.min(1f, alpha));
+        g.setColor(new Color(0, 0, 0, (int) (90 * a)));
+        g.fillRoundRect(r.x, r.y, r.width, r.height, 30, 30);
+        g.setColor(new Color(tint.getRed(), tint.getGreen(), tint.getBlue(), (int) (255 * a)));
+        g.setStroke(new BasicStroke(4));
+        g.drawRoundRect(r.x, r.y, r.width, r.height, 30, 30);
+        int cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+        g.setStroke(new BasicStroke(12, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER));
+        g.drawPolyline(new int[] { cx - 11, cx + 11, cx - 11 }, new int[] { cy - 28, cy, cy + 28 }, 3);
         g.setStroke(new BasicStroke(1));
     }
 
@@ -95,25 +96,48 @@ public final class UI {
     /** Green, green, yellow, then red - one bar per active device. */
     public static void usageBars(Graphics2D g, int x, int y, int count) {
         for (int i = 0; i < Math.min(count, 6); i++) {
-            Color c = i < 2 ? new Color(30, 210, 30) : i == 2 ? new Color(235, 205, 20) : new Color(225, 35, 35);
+            Color c = i < 2 ? new Color(30, 190, 40) : i == 2 ? new Color(235, 205, 20) : new Color(225, 35, 35);
             g.setColor(c);
-            g.fillRect(x + i * 18, y, 14, 26);
+            g.fillRect(x + i * 35, y, 32, 52);
         }
     }
 
-    /** FNAF 2 style battery icon with 4 segments. */
-    public static void battery(Graphics2D g, int x, int y, int w, int h, double fraction, Color fill) {
-        g.setColor(Color.WHITE);
-        g.setStroke(new BasicStroke(2));
-        g.drawRect(x, y, w, h);
-        g.fillRect(x + w, y + h / 4, 6, h / 2); // nub
-        g.setStroke(new BasicStroke(1));
-        int segs = 4, sw = (w - 8) / segs;
-        int lit = (int) Math.ceil(Math.max(0, Math.min(1, fraction)) * segs - 1e-9);
-        for (int s = 0; s < lit; s++) {
+    /** Yellow lightning bolt (about 25 x 42 px) used next to the power percentage. */
+    public static void bolt(Graphics2D g, int x, int y) {
+        Polygon p = new Polygon(new int[] { 15, 0, 10, 6, 25, 14, 21 }, new int[] { 0, 23, 23, 42, 15, 15, 0 }, 7);
+        p.translate(x, y);
+        g.setColor(new Color(255, 235, 60));
+        g.fillPolygon(p);
+    }
+
+    /**
+     * Vertical water gauge: white outlined tube with a wavy blue surface.
+     * fraction is 0..1, phase animates the wave (pass a steadily growing number).
+     */
+    public static void waterTube(Graphics2D g, int x, int y, int w, int h, double fraction, double phase, Color fill) {
+        int pad = 5, ix = x + pad, iy = y + pad, iw = w - 2 * pad, ih = h - 2 * pad;
+        double f = Math.max(0, Math.min(1, fraction));
+        g.setColor(new Color(0, 0, 0, 90));
+        g.fillRect(x, y, w, h);
+        if (f > 0) {
+            double top = iy + ih * (1 - f);
+            Path2D.Double water = new Path2D.Double();
+            water.moveTo(ix, iy + ih);
+            for (int px = 0; px <= iw; px += 2) {
+                water.lineTo(ix + px, top + 3.5 * Math.sin(phase + px * 0.22));
+            }
+            water.lineTo(ix + iw, iy + ih);
+            water.closePath();
+            Shape oldClip = g.getClip();
+            g.clipRect(ix, iy, iw, ih);
             g.setColor(fill);
-            g.fillRect(x + 4 + s * sw, y + 4, sw - 3, h - 8);
+            g.fill(water);
+            g.setClip(oldClip);
         }
+        g.setColor(Color.WHITE);
+        g.setStroke(new BasicStroke(4));
+        g.drawRect(x, y, w, h);
+        g.setStroke(new BasicStroke(1));
     }
 
     // ---------- Screen effects ----------
