@@ -1,14 +1,14 @@
 /**
- * One camera-covered location (base class).
+ * One camera-covered location (abstract parent class with the shared flooding mechanics).
  * ENCAPSULATION: every field is private; outside code can only use the methods below,
  * so an Area can never be put in an invalid state (e.g. level above 100).
- * INHERITANCE: LowLyingArea and HighGroundArea extend this and override
- * getFloodMultiplier() and getTerrainLabel().
+ * INHERITANCE: every location has its own subclass, which supplies its constant flooding rate
+ * through getBaseFloodRate().
  *
- * An area only floods once it is ACTIVE. The river starts active; every other area is
+ * An area only floods once it is ACTIVE. The flood source starts active; every other area is
  * activated when the flood spreads to it (or when a pipe bursts there).
  */
-public class Area {
+public abstract class Area {
 	private final String name;
 	private final String imageFile; // looked up in Resources/
 	private double level = 0; // 0-100
@@ -17,7 +17,7 @@ public class Area {
 	private double pauseLeft = 0; // seconds the flood is held back
 	private boolean pipeBurst = false;
 
-	public Area(String name, String imageFile) {
+	protected Area(String name, String imageFile) {
 		this.name = name;
 		this.imageFile = imageFile;
 	}
@@ -56,13 +56,12 @@ public class Area {
 	}
 
 	// ---- Polymorphic behaviour: subclasses override these ----
-	/** How much faster/slower this terrain floods (1.0 = normal). */
-	public double getFloodMultiplier() {
-		return 1.0;
-	}
+	/** This area's constant base flooding rate, in % per second. */
+	public abstract double getBaseFloodRate();
 
-	public String getTerrainLabel() {
-		return "STANDARD";
+	/** True only for the area where the flood begins and spreads from. */
+	public boolean isFloodSource() {
+		return false;
 	}
 
 	// ---- Controlled mutators ----
@@ -89,7 +88,7 @@ public class Area {
 		if (pauseLeft > 0) pauseLeft = Math.max(0, pauseLeft - dt);
 	}
 
-	/** OVERLOADED: add water at the normal rate. Returns true if this just flooded the area. */
+	/** OVERLOADED: add an exact amount of water. Returns true if this just flooded the area. */
 	public boolean addWater(double amount) {
 		return addWater(amount, 1.0);
 	}
@@ -97,7 +96,7 @@ public class Area {
 	/** OVERLOADED: add water with an extra multiplier (e.g. x3 for a burst pipe). */
 	public boolean addWater(double amount, double multiplier) {
 		if (flooded || pauseLeft > 0) return false;
-		level = Math.min(100, level + amount * multiplier * getFloodMultiplier());
+		level = Math.min(100, level + amount * multiplier);
 		if (level >= 100) {
 			flooded = true;
 			active = true;
@@ -121,6 +120,6 @@ public class Area {
 
 	@Override
 	public String toString() {
-		return name + " (" + getTerrainLabel() + ", " + (int) level + "%)";
+		return name + " (" + (int) level + "%)";
 	}
 }

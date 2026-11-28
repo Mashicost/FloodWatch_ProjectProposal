@@ -831,7 +831,7 @@ public class Main extends JPanel {
 
 		// area name above the map, like "Show Stage" in FNAF 1
 		UI.textRight(g, a.getName(), RIGHT_EDGE, mapY - 44, 34, Color.WHITE);
-		UI.textRight(g, "FLOOD " + (int) a.getLevel() + "%  " + floodStatus(a) + "  -  " + a.getTerrainLabel(), RIGHT_EDGE, mapY - 14, 18,
+		UI.textRight(g, "FLOOD " + (int) a.getLevel() + "%  " + floodStatus(a), RIGHT_EDGE, mapY - 14, 18,
 				new Color(150, 200, 255));
 
 		boolean act = !game.isBusy() && !game.isBlackout();

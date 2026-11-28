@@ -12,6 +12,7 @@ import java.util.Random;
  * FLOOD MODEL
  *  - The flood starts at the river (CAM 3) only. Nothing else rises.
  *  - When the river reaches 100 % it overflows and the flood spreads: every other area starts rising.
+ *  - Each area has its own constant base rate; the flood does not speed up as the hours pass.
  *  - A burst pipe also starts an area flooding on its own (3x speed) until fixed.
  *  - You lose when every area is fully flooded; you win by surviving until 6 AM.
  *
@@ -22,14 +23,11 @@ import java.util.Random;
  *  - "reboot flood walls" in the system menu takes WALLS_REBOOT_TIME seconds and restores full health.
  */
 public class FloodEngine {
-	// ---- Tunables (balance here) ----
+	// ---- Tunables (balance here; each area's flood rate is in its own subclass) ----
 	public static final double NIGHT_SECONDS = 360; // real seconds for 12AM -> 6AM
-	public static final int SOURCE_CAM = 2; // CAM 3 = the river, where the flood begins
 	public static final double REBOOT_TIME = 8;
 	public static final double PATCH_TIME = 3;
 	public static final double FIX_TIME = 4;
-	public static final double BASE_RATE = 0.52; // % per second at 12 AM
-	public static final double RATE_PER_HOUR = 0.22; // extra % per second for every hour that passes
 	public static final double DEFAULT_TICK = 0.1;
 	public static final double WALL_HEALTH_MAX = 10; // like "Audio Health" in FNAF 3
 	public static final double WALLS_REBOOT_TIME = 5; // seconds the walls are offline while rebooting
@@ -66,16 +64,17 @@ public class FloodEngine {
 	public FloodEngine(double difficulty, int night) {
 		this.difficulty = difficulty;
 		this.night = Math.max(1, Math.min(5, night));
-		areas.add(new Area("RUBBLE LOT", "cam1.png")); // CAM 1 top-left
-		areas.add(new Area("GREEN HOUSE", "cam2.png")); // CAM 2 top-right
-		areas.add(new LowLyingArea("RIVER", "cam3.png")); // CAM 3 river (flood source)
-		areas.add(new HighGroundArea("OFFICE ROAD", "cam4.png")); // CAM 4 lower-left
-		areas.add(new LowLyingArea("BASKETBALL COURT", "cam5.png")); // CAM 5 lower-right
+		// list order = camera order (index 0 is CAM 1)
+		areas.add(new LoneHouseArea()); // CAM 1 top-left
+		areas.add(new RubbleLotArea()); // CAM 2 top-right
+		areas.add(new RiverArea()); // CAM 3 river (flood source)
+		areas.add(new OfficeRoadArea()); // CAM 4 lower-left
+		areas.add(new BasketballCourtArea()); // CAM 5 lower-right
 		hazards.add(new BlackoutHazard(0.003));
 		hazards.add(new WindowHazard(0.006));
 		hazards.add(new PipeBurstHazard(0.006));
 
-		areas.get(SOURCE_CAM).activate(); // only the river rises at first
+		for (Area a : areas) if (a.isFloodSource()) a.activate(); // only the source rises at first
 		raise("THE RIVER IS RISING - WATCH CAM 3", 6);
 	}
 
@@ -308,10 +307,11 @@ public class FloodEngine {
 	}
 
 	private void updateFlood(double dt) {
-		double base = (BASE_RATE + RATE_PER_HOUR * getHour()) * difficulty;
-		base *= 1 + 0.15 * countFlooded(); // flooded areas speed up the rest
-		if (office.isWindowBroken()) base *= 1.5;
-		if (office.getTask() == Office.Task.REBOOT) base *= 2;
+		// game effects that scale every area's own base rate
+		double effects = difficulty;
+		effects *= 1 + 0.15 * countFlooded(); // flooded areas speed up the rest
+		if (office.isWindowBroken()) effects *= 1.5;
+		if (office.getTask() == Office.Task.REBOOT) effects *= 2;
 
 		for (int i = 0; i < areas.size(); i++) {
 			Area a = areas.get(i);
@@ -320,11 +320,11 @@ public class FloodEngine {
 			if (!a.isActive() && !a.isPipeBurst()) continue; // flood hasn't reached it yet
 			if (wall.isActive() && i == wallTarget) continue; // held back by the wall
 
-			double rate = base * (0.7 + rng.nextDouble() * 0.6);
+			// polymorphism: each subclass supplies its own base rate
+			double rate = a.getBaseFloodRate() * effects * (0.7 + rng.nextDouble() * 0.6);
 			double pipe = a.isPipeBurst() ? 3 : 1;
-			// polymorphism: addWater applies this area's own terrain multiplier
 			if (a.addWater(rate * dt, pipe)) {
-				if (i == SOURCE_CAM) {
+				if (a.isFloodSource()) {
 					spreadFlood();
 				} else {
 					raise(a.getName() + " HAS FLOODED - CAMERA LOST");
