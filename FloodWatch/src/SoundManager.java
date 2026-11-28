@@ -9,7 +9,7 @@ import java.util.Map;
 public class SoundManager {
 
     public enum Sound {
-        RAIN, FLOOD,  WALL_UP, WALL_DOWN, WALL_EXHAUSTED, THUNDER, BLACKOUT, RESTORED, CAM_CHANGE
+        RAIN, FLOOD,  WALL_UP, WALL_DOWN, WALL_EXHAUSTED, THUNDER, BLACKOUT, RESTORED, CAM_CHANGE, JUMPSCARE
     }
 
     // ENCAPSULATION: nobody outside this class can add, remove or replace sounds
@@ -29,6 +29,7 @@ public class SoundManager {
         sounds.put(Sound.RESTORED, new SoundEffect("restored.wav", 1.0));
 
         sounds.put(Sound.CAM_CHANGE, new SoundEffect("cam_change.wav", 0.8));
+        sounds.put(Sound.JUMPSCARE, new SoundEffect("jumpscare.wav", 1.0));
     }
 
     /** POLYMORPHISM: the same call loops an AmbientSound but plays a SoundEffect once. */

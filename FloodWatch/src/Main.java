@@ -39,6 +39,9 @@ public class Main extends JPanel {
 	private static final double FLIP_TIME = 0.32;
 	private static final double PANEL_TIME = 0.35; // system menu flipping in from the right
 	private static final double ARROW_TIME = 0.25; // arrow button fading in at the right end
+	private static final double CAM_FPS = 12; // playback speed of camera video frames (cam3_0.jpg, cam3_1.jpg ...)
+	private static final double JUMP_FPS = 24; // jumpscare frames (jump_0.jpg, jump_1.jpg ...); 25 frames = about 1 second
+	private static final double JUMP_HOLD = 0.7; // seconds the last frame stays up before the game over screen
 
 	// ---- Camera TV hotspot, in OFFICE IMAGE pixels: x, y, width, height (the CRT on the desk).
 	// If you change the office art, change these numbers to wherever the TV is in the new image.
@@ -72,8 +75,11 @@ public class Main extends JPanel {
 	// last frame's state, used to detect when something changes
 	private boolean wasWallActive, wasBlackout, wasRebooting, wasOver;
 	private double lastWallHold;
-	private final BufferedImage officeImg, mapFallback, jumpscare;
+	private final BufferedImage officeImg, officeBrokenImg, mapFallback, jumpscare; // officeBrokenImg = window smashed
+	private final BufferedImage[] jumpFrames; // the jumpscare animation (empty = just the still "jump" image)
+	private double jumpTime = -1; // seconds since you lost; -1 while the night is still running
 	private final BufferedImage[] camImages, mapImages; // mapImages[i] = map with camera i lit
+	private final BufferedImage[][] camFrames; // camFrames[i] = looping video frames for camera i (empty = use the still)
 	private final BufferedImage[] flipFrames; // optional pre-rendered monitor flip (flip0.png ...)
 	private final StaticOverlay staticOverlay = new StaticOverlay();
 	private final Animation flipAnim = new Animation(FLIP_TIME, Animation.Easing.EASE_IN_OUT);
@@ -101,12 +107,16 @@ public class Main extends JPanel {
 		UI.loadFont("font.ttf"); // optional custom pixel font
 
 		officeImg = loadAny("office", true);
+		officeBrokenImg = loadAny("officeWindowBroken", true); // shown while the window is shattered
 		mapFallback = loadAny("map", true);
 		jumpscare = loadAny("jump", false);
+		jumpFrames = loadFrames("jump_"); // jump_0.jpg, jump_1.jpg ...
 		camImages = new BufferedImage[game.getAreaCount()];
 		mapImages = new BufferedImage[game.getAreaCount()];
+		camFrames = new BufferedImage[game.getAreaCount()][];
 		for (int i = 0; i < camImages.length; i++) {
-			camImages[i] = loadAny(stripExt(game.getArea(i).getImageFile()), true);
+			camFrames[i] = loadFrames("cam" + (i + 1) + "_"); // optional video, e.g. cam3_0.jpg, cam3_1.jpg ...
+			camImages[i] = loadAny(stripExt(game.getArea(i).getImageFile()), camFrames[i].length == 0);
 			mapImages[i] = loadAny("map" + (i + 1), false);
 		}
 		flipFrames = loadSequence("flip");
@@ -180,6 +190,36 @@ public class Main extends JPanel {
 		return list.toArray(new BufferedImage[0]);
 	}
 
+	/**
+	 * Loads prefix0, prefix1, ... (a video exported as frames) and scales each frame to the canvas
+	 * as it loads, so big source frames don't pile up in memory. Returns an empty array if there are none.
+	 */
+	private BufferedImage[] loadFrames(String prefix) {
+		List<BufferedImage> list = new ArrayList<BufferedImage>();
+		for (int i = 0; i < 600; i++) {
+			BufferedImage f = loadAny(prefix + i, false);
+			if (f == null) break;
+			if (f.getWidth() != W || f.getHeight() != H) {
+				BufferedImage s = new BufferedImage(W, H, BufferedImage.TYPE_INT_RGB);
+				Graphics2D sg = s.createGraphics();
+				sg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+				sg.drawImage(f, 0, 0, W, H, null);
+				sg.dispose();
+				f = s;
+			}
+			list.add(f);
+		}
+		if (!list.isEmpty()) System.out.println("Loaded " + list.size() + " '" + prefix + "' video frames.");
+		return list.toArray(new BufferedImage[0]);
+	}
+
+	/** What camera i shows right now: the current video frame if it has a video, otherwise its still image. */
+	private BufferedImage camFrame(int cam) {
+		BufferedImage[] f = camFrames[cam];
+		if (f.length > 0) return f[(int) (clock * CAM_FPS) % f.length];
+		return camImages[cam];
+	}
+
 	private String stripExt(String file) {
 		int dot = file.lastIndexOf('.');
 		return dot < 0 ? file : file.substring(0, dot);
@@ -233,6 +273,8 @@ public class Main extends JPanel {
 
 		updateView();
 		game.tick(dt);
+		if (game.isLost()) jumpTime = Math.max(0, jumpTime) + dt; // starts at 0 on the tick you lose
+		else jumpTime = -1;
 		updateSounds();
 		staticOverlay.update(dt);
 		updateAnimations(dt);
@@ -265,7 +307,10 @@ public class Main extends JPanel {
 		if (wasRebooting && !rebooting) sound.play(SoundManager.Sound.RESTORED);
 
 		// ---- night ended: silence everything ----
-		if (over && !wasOver) sound.stopAll();
+		if (over && !wasOver) {
+			sound.stopAll();
+			if (game.isLost()) sound.play(SoundManager.Sound.JUMPSCARE); // after stopAll, so rain doesn't cut it off
+		}
 
 		wasWallActive = wall;
 		wasBlackout = blackout;
@@ -343,7 +388,7 @@ public class Main extends JPanel {
 				}
 			}
 		} else {
-			hand = restartRect.contains(mouseX, mouseY);
+			hand = canRestart() && restartRect.contains(mouseX, mouseY);
 		}
 		if (hand != handCursor) {
 			handCursor = hand;
@@ -360,6 +405,7 @@ public class Main extends JPanel {
 
 	private void restart() {
 		game = new FloodEngine();
+		jumpTime = -1;
 		scrollX = maxScroll / 2;
 		menuOpen = false;
 		flipAnim.setTarget(false, true);
@@ -450,7 +496,7 @@ public class Main extends JPanel {
 
 	private void handleClick(int x, int y) {
 		if (game.isOver()) {
-			if (restartRect.contains(x, y)) restart();
+			if (canRestart() && restartRect.contains(x, y)) restart();
 			return;
 		}
 		if (game.isMonitorUp() && flipAnim.isOpen()) {
@@ -489,7 +535,7 @@ public class Main extends JPanel {
 		bindKey("P", () -> game.patchWindow());
 		bindKey("R", () -> game.reboot());
 		bindKey("ENTER", () -> {
-			if (game.isOver()) restart();
+			if (game.isOver() && canRestart()) restart();
 		});
 		bindKey("F11", () -> toggleFullscreen());
 		bindKey("ESCAPE", () -> {
@@ -548,7 +594,7 @@ public class Main extends JPanel {
 
 		if (game.isLost()) {
 			drawJumpscare(g);
-			UI.box(g, restartRect, "RESTART NIGHT");
+			if (canRestart()) UI.box(g, restartRect, "RESTART NIGHT");
 			return;
 		}
 		if (game.isWon()) {
@@ -606,8 +652,9 @@ public class Main extends JPanel {
 	private void drawOffice(Graphics2D g) {
 		int x0 = (int) -scrollX;
 		int y0 = (int) (-(officeDrawH - H) * OFFICE_V_ANCHOR);
-		if (officeImg != null) {
-			g.drawImage(officeImg, x0, y0, (int) officeDrawW, (int) officeDrawH, null);
+		BufferedImage office = game.isWindowBroken() && officeBrokenImg != null ? officeBrokenImg : officeImg;
+		if (office != null) { // both images are stretched to the same size, so panning and the TV hotspot line up
+			g.drawImage(office, x0, y0, (int) officeDrawW, (int) officeDrawH, null);
 		} else {
 			g.setPaint(new GradientPaint(0, 0, new Color(15, 20, 28), 0, H, new Color(35, 40, 50)));
 			g.fillRect(0, 0, W, H);
@@ -746,7 +793,7 @@ public class Main extends JPanel {
 	// ---------- Cameras ----------
 	private void drawCameraScreen(Graphics2D g) {
 		Area a = game.getCurrentArea();
-		BufferedImage img = camImages[game.getCurrentCam()];
+		BufferedImage img = camFrame(game.getCurrentCam());
 		boolean dead = a.isFlooded() || game.isBlackout();
 		if (img != null) {
 			g.drawImage(img, 0, 0, W, H, null);
@@ -881,12 +928,51 @@ public class Main extends JPanel {
 		}
 	}
 
+	// ---------- Jumpscare ----------
+	/** How long the jumpscare frames take to play. */
+	private double jumpAnimTime() {
+		return jumpFrames.length / JUMP_FPS;
+	}
+
+	/** The scare has played and the last frame has been held: the game over screen can show. */
+	private boolean jumpDone() {
+		return jumpTime >= jumpAnimTime() + JUMP_HOLD;
+	}
+
+	/** Winning can restart straight away; losing has to wait for the jumpscare to finish. */
+	private boolean canRestart() {
+		return !game.isLost() || jumpDone();
+	}
+
+	/**
+	 * Phase 1: the frames play once, with a violent shake and a burst of static.
+	 * Phase 2: the last frame is held for JUMP_HOLD seconds.
+	 * Phase 3: red tint, "YOU DROWNED" and the restart button.
+	 */
 	private void drawJumpscare(Graphics2D g) {
-		if (jumpscare != null) g.drawImage(jumpscare, 0, 0, W, H, null);
-		g.setColor(new Color(150, 0, 0, 160));
-		g.fillRect(0, 0, W, H);
-		UI.textCenter(g, "YOU DROWNED", W / 2, H / 2 - 20, 70, Color.WHITE);
-		UI.textCenter(g, "An alligator found you in the flood...", W / 2, H / 2 + 30, 24, Color.WHITE);
+		boolean animating = jumpTime < jumpAnimTime();
+		BufferedImage frame = jumpscare; // fallback when there are no frames
+		if (jumpFrames.length > 0) {
+			frame = jumpFrames[Math.min(jumpFrames.length - 1, (int) (Math.max(0, jumpTime) * JUMP_FPS))];
+		}
+		if (frame != null) {
+			if (animating) { // draw slightly oversized so the shake never shows black edges
+				int sx = (int) (Math.sin(jumpTime * 97) * 9), sy = (int) (Math.cos(jumpTime * 83) * 9);
+				g.drawImage(frame, -12 + sx, -12 + sy, W + 24, H + 24, null);
+			} else {
+				g.drawImage(frame, 0, 0, W, H, null);
+			}
+		}
+		if (animating) {
+			staticOverlay.draw(g, W, H, 0.3f);
+			return;
+		}
+		if (jumpDone()) {
+			g.setColor(new Color(150, 0, 0, 160));
+			g.fillRect(0, 0, W, H);
+			UI.textCenter(g, "YOU DROWNED", W / 2, H / 2 - 20, 70, Color.WHITE);
+			UI.textCenter(g, "An alligator found you in the flood...", W / 2, H / 2 + 30, 24, Color.WHITE);
+		}
 	}
 
 	public static void main(String[] args) {
