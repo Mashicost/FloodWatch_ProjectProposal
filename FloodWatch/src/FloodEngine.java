@@ -16,6 +16,10 @@ import java.util.Random;
  *  - A burst pipe also starts an area flooding on its own (3x speed) until fixed.
  *  - You lose when every area is fully flooded; you win by surviving until 6 AM.
  *
+ * NIGHTS
+ *  - There are MAX_NIGHT nights. Later nights wear the flood walls faster (below).
+ *  - NIGHT_DIFFICULTY can also make the flood faster on a given night.
+ *
  * FLOOD WALL MALFUNCTION (works like the audio lures in FNAF 3)
  *  - The walls have "health" that starts at WALL_HEALTH_MAX each night.
  *  - Every time you raise the wall, the health drops by the night number (Night 1: never drops).
@@ -24,6 +28,8 @@ import java.util.Random;
  */
 public class FloodEngine {
 	// ---- Tunables (balance here; each area's flood rate is in its own subclass) ----
+	public static final int MAX_NIGHT = 3;
+	private static final double[] NIGHT_DIFFICULTY = { 1.0, 1.0, 1.0 }; // flood speed, Night 1..3
 	public static final double NIGHT_SECONDS = 360; // real seconds for 12AM -> 6AM
 	public static final double REBOOT_TIME = 8;
 	public static final double PATCH_TIME = 3;
@@ -38,7 +44,7 @@ public class FloodEngine {
 	private final FloodWall wall = new FloodWall();
 	private final Random rng = new Random();
 	private final double difficulty; // 1.0 = normal
-	private final int night; // 1..5, also how much each wall press wears the walls
+	private final int night; // 1..MAX_NIGHT, also how much each wall press wears the walls
 	private int wallTarget = -1; // which camera the wall is currently holding
 	private double wallHealth = WALL_HEALTH_MAX;
 	private boolean wallsFailed = false;
@@ -48,6 +54,10 @@ public class FloodEngine {
 	private boolean lost = false;
 	private String alert = "";
 	private double alertTime = 0;
+	// DevTools switches
+	private boolean devFloodFrozen = false;
+	private boolean devNoHazards = false;
+	private boolean devInfinitePower = false;
 
 
 	/** OVERLOADED constructor: normal difficulty, Night 1. */
@@ -60,10 +70,10 @@ public class FloodEngine {
 		this(difficulty, 1);
 	}
 
-	/** OVERLOADED constructor: custom difficulty and night number (1-5). */
+	/** OVERLOADED constructor: custom difficulty and night number (1-MAX_NIGHT). */
 	public FloodEngine(double difficulty, int night) {
 		this.difficulty = difficulty;
-		this.night = Math.max(1, Math.min(5, night));
+		this.night = Math.max(1, Math.min(MAX_NIGHT, night));
 		// list order = camera order (index 0 is CAM 1)
 		areas.add(new LoneHouseArea()); // CAM 1 top-left
 		areas.add(new RubbleLotArea()); // CAM 2 top-right
@@ -307,8 +317,9 @@ public class FloodEngine {
 	}
 
 	private void updateFlood(double dt) {
+		if (devFloodFrozen) return;
 		// game effects that scale every area's own base rate
-		double effects = difficulty;
+		double effects = difficulty * NIGHT_DIFFICULTY[night - 1];
 		effects *= 1 + 0.15 * countFlooded(); // flooded areas speed up the rest
 		if (office.isWindowBroken()) effects *= 1.5;
 		if (office.getTask() == Office.Task.REBOOT) effects *= 2;
@@ -340,6 +351,10 @@ public class FloodEngine {
 	}
 
 	private void updatePower(double dt) {
+		if (devInfinitePower) {
+			office.addPower(100);
+			return;
+		}
 		if (office.isBlackout() || office.getTask() == Office.Task.REBOOT) return;
 		office.addPower(-office.getDrainPerSecond(wall.isActive() ? 1 : 0) * dt);
 		if (office.isPowerEmpty()) {
@@ -349,6 +364,7 @@ public class FloodEngine {
 	}
 
 	private void rollHazards(double dt) {
+		if (devNoHazards) return;
 		for (Hazard h : hazards) { // polymorphism: each Hazard acts differently
 			if (rng.nextDouble() < h.getChancePerSecond() * dt && h.canTrigger(this)) {
 				raise(h.trigger(this, rng));
@@ -458,5 +474,94 @@ public class FloodEngine {
 		office.setMonitorUp(false);
 		office.startTask(Office.Task.REBOOT, REBOOT_TIME);
 		return true;
+	}
+
+	// ================= DevTools (testing only) =================
+	public double getElapsed() {
+		return elapsed;
+	}
+
+	public boolean isDevFloodFrozen() {
+		return devFloodFrozen;
+	}
+
+	public boolean isDevNoHazards() {
+		return devNoHazards;
+	}
+
+	public boolean isDevInfinitePower() {
+		return devInfinitePower;
+	}
+
+	public void devToggleFloodFrozen() {
+		devFloodFrozen = !devFloodFrozen;
+	}
+
+	public void devToggleHazards() {
+		devNoHazards = !devNoHazards;
+	}
+
+	public void devToggleInfinitePower() {
+		devInfinitePower = !devInfinitePower;
+	}
+
+	/** Move the clock to the next full hour. Water levels are not advanced. */
+	public void devSkipHour() {
+		if (isOver()) return;
+		double hour = NIGHT_SECONDS / 6.0;
+		elapsed = Math.min(NIGHT_SECONDS, ((int) getHour() + 1) * hour);
+		if (elapsed >= NIGHT_SECONDS) won = true;
+	}
+
+	public void devWin() {
+		if (isOver()) return;
+		releaseWall();
+		elapsed = NIGHT_SECONDS;
+		won = true;
+	}
+
+	public void devLose() {
+		if (isOver()) return;
+		releaseWall();
+		lost = true;
+		office.setMonitorUp(false);
+	}
+
+	public void devToggleBlackout() {
+		if (isOver()) return;
+		if (office.isBlackout()) {
+			office.setBlackout(false);
+			office.addPower(100);
+		} else {
+			causeBlackout();
+		}
+	}
+
+	public void devBreakWalls() {
+		if (isOver()) return;
+		releaseWall();
+		wallHealth = 0;
+		wallsFailed = true;
+		wallsRebootLeft = 0;
+	}
+
+	public void devRepairWalls() {
+		wallHealth = WALL_HEALTH_MAX;
+		wallsFailed = false;
+		wallsRebootLeft = 0;
+	}
+
+	public void devChangeWater(int cam, double amount) {
+		if (isOver()) return;
+		Area a = areas.get(cam);
+		boolean wasFlooded = a.isFlooded();
+		a.devSetLevel(a.getLevel() + amount);
+		if (!wasFlooded && a.isFlooded() && a.isFloodSource()) spreadFlood();
+	}
+
+	public void devTogglePipe(int cam) {
+		if (isOver()) return;
+		Area a = areas.get(cam);
+		a.setPipeBurst(!a.isPipeBurst());
 	}
 }

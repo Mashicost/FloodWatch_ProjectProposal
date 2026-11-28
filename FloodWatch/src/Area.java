@@ -69,6 +69,17 @@ public abstract class Area {
 		if (!flooded) pipeBurst = burst;
 	}
 
+	/** DevTools only: force the water level. Below 100 also un-floods the area. */
+	public void devSetLevel(double value) {
+		level = Math.max(0, Math.min(100, value));
+		flooded = level >= 100;
+		if (flooded) {
+			active = true;
+			pipeBurst = false;
+			pauseLeft = 0;
+		}
+	}
+
 	/** The flood has reached this area; water starts rising. */
 	public void activate() {
 		if (!flooded) active = true;

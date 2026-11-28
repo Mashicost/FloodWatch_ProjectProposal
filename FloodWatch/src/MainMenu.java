@@ -4,6 +4,7 @@ import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntConsumer;
 import javax.imageio.ImageIO;
 import javax.swing.*;
 
@@ -18,14 +19,13 @@ public class MainMenu extends JPanel {
 
     // ================= CHANGE THESE =================
     private static final String TITLE = "FLOODWATCH";
-    private static final String SUBTITLE = "Night 1";
-    private static final String[] ITEMS = { "NEW GAME", "HOW TO PLAY", "QUIT" };
+    private static final String[] ITEMS = { "NEW GAME", "CONTINUE", "HOW TO PLAY", "QUIT" };
     private static final String[] HELP = {
             "Click the TV to open the cameras.",
             "Hold W or the button to hold the flood wall.",
             "Fix burst pipes and patch the broken window.",
             "Blackout or wall failure? Pan right, open the arrow menu and reboot.",
-            "Survive until 6 AM." };
+            "Survive until 6 AM, three nights in a row." };
 
     private static final double BG_FPS = 12; // playback speed of the background frames
     private static final int TITLE_X = 760, TITLE_Y = 170;
@@ -42,7 +42,7 @@ public class MainMenu extends JPanel {
     private final SoundManager sound = new SoundManager();
     private final StaticOverlay staticOverlay = new StaticOverlay();
     private final BufferedImage[] frames;
-    private final Runnable onStart; // what NEW GAME does
+    private final IntConsumer onStart; // starts the game at a night number
     private final Timer timer;
 
     private int selected = 0;
@@ -50,7 +50,7 @@ public class MainMenu extends JPanel {
     private double clock = 0;
     private long lastNanos = System.nanoTime();
 
-    public MainMenu(Runnable onStart) {
+    public MainMenu(IntConsumer onStart) {
         this.onStart = onStart;
         setPreferredSize(new Dimension(W, H));
         setBackground(Color.BLACK);
@@ -142,20 +142,28 @@ public class MainMenu extends JPanel {
     private void activate() {
         if (!timer.isRunning()) return; // the menu has already been left
         switch (selected) {
-            case 0: // NEW GAME
-                timer.stop();
-                sound.stopAll();
-                onStart.run();
+            case 0: // NEW GAME (erases progress)
+                SaveData.reset();
+                start(1);
                 break;
-            case 1: // HOW TO PLAY
+            case 1: // CONTINUE
+                start(SaveData.getNight());
+                break;
+            case 2: // HOW TO PLAY
                 showingHelp = true;
                 break;
-            case 2: // QUIT
+            case 3: // QUIT
                 System.exit(0);
                 break;
             default:
                 break;
         }
+    }
+
+    private void start(int night) {
+        timer.stop();
+        sound.stopAll();
+        onStart.accept(night);
     }
 
     private void bindKey(String key, Runnable r) {
@@ -217,7 +225,7 @@ public class MainMenu extends JPanel {
 
     private void drawMenu(Graphics2D g) {
         UI.text(g, TITLE, TITLE_X, TITLE_Y, 64, Color.WHITE);
-        UI.text(g, SUBTITLE, TITLE_X, TITLE_Y + 42, 24, new Color(150, 200, 255));
+        UI.text(g, "Night " + SaveData.getNight(), TITLE_X, TITLE_Y + 42, 24, new Color(150, 200, 255));
         for (int i = 0; i < ITEMS.length; i++) {
             int y = MENU_Y + i * SPACING;
             boolean on = i == selected;

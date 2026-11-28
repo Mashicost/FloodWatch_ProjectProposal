@@ -70,7 +70,11 @@ public class Main extends JPanel {
 	private final Rectangle patchRect = new Rectangle(55, H - 150, 230, 38);
 	private final Rectangle restartRect = new Rectangle(W / 2 - 110, H / 2 + 80, 220, 44);
 
-	private FloodEngine game = new FloodEngine();
+	private final Rectangle mainMenuRect = new Rectangle(W / 2 - 110, H / 2 + 136, 220, 44); // end screens
+
+	private FloodEngine game;
+	private final DevTools dev = new DevTools(() -> game, n -> loadNight(n));
+	private Timer timer;
 	private final SoundManager sound = new SoundManager();
 	// last frame's state, used to detect when something changes
 	private boolean wasWallActive, wasBlackout, wasRebooting, wasOver;
@@ -100,7 +104,14 @@ public class Main extends JPanel {
 	private double viewScale = 1, viewOffX = 0, viewOffY = 0;
 	private static boolean fullscreen = false;
 
+	/** OVERLOADED constructor: start at Night 1. */
 	public Main() {
+		this(1);
+	}
+
+	/** OVERLOADED constructor: start at the given night. */
+	public Main(int night) {
+		game = new FloodEngine(1.0, night);
 		setPreferredSize(new Dimension(W, H));
 		setLayout(null);
 		setBackground(Color.BLACK);
@@ -156,7 +167,8 @@ public class Main extends JPanel {
 		bindKeys();
 
 		sound.play(SoundManager.Sound.RAIN);
-		new Timer(16, e -> step()).start(); // ~60 fps
+		timer = new Timer(16, e -> step());
+		timer.start(); // ~60 fps
 	}
 
 	// ================= Loading =================
@@ -272,7 +284,8 @@ public class Main extends JPanel {
 		clock += dt;
 
 		updateView();
-		game.tick(dt);
+		for (int i = 0; i < dev.getSpeed(); i++) game.tick(dt); // normally once; DevTools can pause or speed up
+		if (game.isWon() && !wasOver) SaveData.setNight(game.getNight() + 1); // unlock the next night
 		if (game.isLost()) jumpTime = Math.max(0, jumpTime) + dt; // starts at 0 on the tick you lose
 		else jumpTime = -1;
 		updateSounds();
@@ -336,7 +349,7 @@ public class Main extends JPanel {
 
 	/** Mouse near the left/right edge scrolls the office. Faster the closer to the edge. */
 	private void updatePan(double dt) {
-		if (game.isMonitorUp() || game.isOver() || menuOpen) return;
+		if (game.isMonitorUp() || game.isOver() || menuOpen || dev.covers(mouseX, mouseY)) return;
 		double edgePx = W * EDGE;
 		if (mouseX < edgePx) {
 			scrollX -= PAN_SPEED * dt * (1 - mouseX / edgePx);
@@ -373,7 +386,9 @@ public class Main extends JPanel {
 	/** Hand cursor over anything clickable. */
 	private void updateCursor() {
 		boolean hand = false;
-		if (!game.isOver()) {
+		if (dev.covers(mouseX, mouseY)) {
+			hand = dev.overButton(mouseX, mouseY);
+		} else if (!game.isOver()) {
 			if (game.isMonitorUp() && flipAnim.isOpen()) {
 				hand = closeRect.contains(mouseX, mouseY) || wallRect.contains(mouseX, mouseY)
 						|| fixRect.contains(mouseX, mouseY) || hitCamSpot(mouseX, mouseY) >= 0;
@@ -388,7 +403,8 @@ public class Main extends JPanel {
 				}
 			}
 		} else {
-			hand = canRestart() && restartRect.contains(mouseX, mouseY);
+			hand = canRestart() && (mainMenuRect.contains(mouseX, mouseY)
+					|| (!allNightsDone() && restartRect.contains(mouseX, mouseY)));
 		}
 		if (hand != handCursor) {
 			handCursor = hand;
@@ -403,8 +419,28 @@ public class Main extends JPanel {
 		}
 	}
 
-	private void restart() {
-		game = new FloodEngine();
+	/** True once the last night has been won. */
+	private boolean allNightsDone() {
+		return game.isWon() && game.getNight() == FloodEngine.MAX_NIGHT;
+	}
+
+	/** The main end-screen action: next night after a win, retry after a loss. */
+	private void continueFromEndScreen() {
+		if (allNightsDone()) returnToMenu();
+		else loadNight(game.isWon() ? game.getNight() + 1 : game.getNight());
+	}
+
+	private void returnToMenu() {
+		timer.stop();
+		sound.stopAll();
+		Window win = SwingUtilities.getWindowAncestor(this);
+		if (win instanceof JFrame) showMenu((JFrame) win);
+	}
+
+	/** Starts a fresh night (the engine clamps the number to a valid night). */
+	private void loadNight(int night) {
+		game = new FloodEngine(1.0, night);
+		wallKeyDown = false;
 		jumpTime = -1;
 		scrollX = maxScroll / 2;
 		menuOpen = false;
@@ -495,8 +531,11 @@ public class Main extends JPanel {
 	}
 
 	private void handleClick(int x, int y) {
+		if (dev.click(x, y)) return;
 		if (game.isOver()) {
-			if (canRestart() && restartRect.contains(x, y)) restart();
+			if (!canRestart()) return;
+			if (mainMenuRect.contains(x, y)) returnToMenu();
+			else if (!allNightsDone() && restartRect.contains(x, y)) continueFromEndScreen();
 			return;
 		}
 		if (game.isMonitorUp() && flipAnim.isOpen()) {
@@ -535,8 +574,10 @@ public class Main extends JPanel {
 		bindKey("P", () -> game.patchWindow());
 		bindKey("R", () -> game.reboot());
 		bindKey("ENTER", () -> {
-			if (game.isOver() && canRestart()) restart();
+			if (game.isOver() && canRestart()) continueFromEndScreen();
 		});
+		bindKey("F3", () -> dev.toggle());
+		bindKey("BACK_QUOTE", () -> dev.toggle());
 		bindKey("F11", () -> toggleFullscreen());
 		bindKey("ESCAPE", () -> {
 			if (menuOpen) menuOpen = false;
@@ -592,15 +633,26 @@ public class Main extends JPanel {
 		g.clipRect(0, 0, W, H);
 		quality(g);
 
+		drawScene(g);
+		dev.draw(g); // on top of everything
+	}
+
+	private void drawScene(Graphics2D g) {
 		if (game.isLost()) {
 			drawJumpscare(g);
-			if (canRestart()) UI.box(g, restartRect, "RESTART NIGHT");
+			if (canRestart()) {
+				UI.box(g, restartRect, "RETRY NIGHT");
+				UI.box(g, mainMenuRect, "MAIN MENU");
+			}
 			return;
 		}
 		if (game.isWon()) {
 			UI.textCenter(g, "6 AM", W / 2, H / 2 - 20, 80, Color.WHITE);
-			UI.textCenter(g, "You kept the barangay dry. Night survived!", W / 2, H / 2 + 30, 24, Color.WHITE);
-			UI.box(g, restartRect, "RESTART NIGHT");
+			String msg = allNightsDone() ? "All " + FloodEngine.MAX_NIGHT + " nights survived. The barangay is safe!"
+					: "You kept the barangay dry. Night " + game.getNight() + " survived!";
+			UI.textCenter(g, msg, W / 2, H / 2 + 30, 24, Color.WHITE);
+			if (!allNightsDone()) UI.box(g, restartRect, "NEXT NIGHT");
+			UI.box(g, mainMenuRect, "MAIN MENU");
 			return;
 		}
 
@@ -979,7 +1031,7 @@ public class Main extends JPanel {
 		SwingUtilities.invokeLater(() -> {
 			JFrame f = new JFrame("FloodWatch");
 			f.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-			f.setContentPane(new MainMenu(() -> startGame(f))); // NEW GAME calls startGame
+			showMenu(f);
 			f.pack();
 			f.setLocationRelativeTo(null);
 			f.setVisible(true);
@@ -987,12 +1039,21 @@ public class Main extends JPanel {
 		});
 	}
 
+	private static void showMenu(JFrame f) {
+		MainMenu menu = new MainMenu(night -> startGame(f, night)); // NEW GAME / CONTINUE call startGame
+		f.setContentPane(menu);
+		f.revalidate();
+		f.repaint();
+		menu.requestFocusInWindow();
+	}
+
 	/** Replaces the menu with the game inside the same window (keeps full screen if it is on). */
-	private static void startGame(JFrame f) {
-		Main game = new Main();
+	private static void startGame(JFrame f, int night) {
+		Main game = new Main(night);
 		f.setContentPane(game);
 		f.revalidate();
 		f.repaint();
 		game.requestFocusInWindow();
 	}
 }
+
