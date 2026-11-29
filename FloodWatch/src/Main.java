@@ -56,6 +56,8 @@ public class Main extends JPanel {
 	private final Rectangle arrowRect = new Rectangle(W - 98, H / 2 - 125, 80, 250);
 	private final BufferedImage menuBuf = new BufferedImage(MENU_W, MENU_H, BufferedImage.TYPE_INT_ARGB);
 	private boolean menuOpen = false;
+	private boolean wasMenuOpen, wasWallReboot; // last frame's panel state, for its sounds
+	private final BufferedImage panelImg; // custom system restart panel (panel.png)
 
 	// ---- Camera map (hotspot centres in map image pixel coordinates, 362x464) ----
 	private static final int MAP_IMG_W = 362, MAP_IMG_H = 464, MAP_DRAW_H = 320, SPOT_R = 26;
@@ -66,7 +68,7 @@ public class Main extends JPanel {
 
 	// ---- On-screen buttons ----
 	private final Rectangle wallRect = new Rectangle(55, H - 150, 270, 38);
-	private final Rectangle fixRect = new Rectangle(335, H - 150, 170, 38);
+	private final Rectangle pipeRect = new Rectangle(55, H - 100, 230, 38);
 	private final Rectangle patchRect = new Rectangle(55, H - 150, 230, 38);
 	private final Rectangle restartRect = new Rectangle(W / 2 - 110, H / 2 + 80, 220, 44);
 
@@ -95,7 +97,6 @@ public class Main extends JPanel {
 	private final double maxScroll;
 	private double scrollX;
 	private int mouseX = W / 2, mouseY = H / 2; // logical coordinates
-	private boolean wallKeyDown = false; // ignores key auto-repeat while W is held
 	private boolean handCursor = false;
 	private double clock = 0; // for blinking things
 	private long lastNanos = System.nanoTime();
@@ -121,6 +122,7 @@ public class Main extends JPanel {
 		officeBrokenImg = loadAny("officeWindowBroken", true); // shown while the window is shattered
 		mapFallback = loadAny("map", true);
 		jumpscare = loadAny("jump", false);
+		panelImg = loadAny("panel", true);
 		jumpFrames = loadFrames("jump_"); // jump_0.jpg, jump_1.jpg ...
 		camImages = new BufferedImage[game.getAreaCount()];
 		mapImages = new BufferedImage[game.getAreaCount()];
@@ -316,8 +318,17 @@ public class Main extends JPanel {
 			sound.play(SoundManager.Sound.BLACKOUT);
 		}
 
-		// ---- reboot finished ----
-		if (wasRebooting && !rebooting) sound.play(SoundManager.Sound.RESTORED);
+		// ---- system restart panel flipping in / out ----
+		if (!over && menuOpen != wasMenuOpen) {
+			sound.play(menuOpen ? SoundManager.Sound.PANEL_OPEN : SoundManager.Sound.PANEL_CLOSE);
+		}
+
+		// ---- rebooting (power or flood walls): loop while busy, chime when one finishes ----
+		boolean wallReboot = game.isRebootingWalls();
+		boolean busyNow = rebooting || wallReboot, busyBefore = wasRebooting || wasWallReboot;
+		if (busyNow && !busyBefore) sound.play(SoundManager.Sound.REBOOTING);
+		if (!busyNow && busyBefore) sound.stop(SoundManager.Sound.REBOOTING);
+		if ((wasRebooting && !rebooting) || (wasWallReboot && !wallReboot)) sound.play(SoundManager.Sound.RESTORED);
 
 		// ---- night ended: silence everything ----
 		if (over && !wasOver) {
@@ -328,6 +339,8 @@ public class Main extends JPanel {
 		wasWallActive = wall;
 		wasBlackout = blackout;
 		wasRebooting = rebooting;
+		wasWallReboot = wallReboot;
+		wasMenuOpen = menuOpen;
 		wasOver = over;
 		lastWallHold = wall ? game.getWallHoldLeft() : 0;
 	}
@@ -391,7 +404,7 @@ public class Main extends JPanel {
 		} else if (!game.isOver()) {
 			if (game.isMonitorUp() && flipAnim.isOpen()) {
 				hand = closeRect.contains(mouseX, mouseY) || wallRect.contains(mouseX, mouseY)
-						|| fixRect.contains(mouseX, mouseY) || hitCamSpot(mouseX, mouseY) >= 0;
+						|| hitCamSpot(mouseX, mouseY) >= 0;
 			} else if (!game.isMonitorUp() && flipAnim.isClosed()) {
 				if (menuOpen) {
 					int i = menuHit(mouseX, mouseY);
@@ -399,7 +412,8 @@ public class Main extends JPanel {
 				} else {
 					hand = (arrowUsable() && arrowRect.contains(mouseX, mouseY))
 							|| (tvUsable() && tvRect().contains(mouseX, mouseY))
-							|| (game.isWindowBroken() && patchRect.contains(mouseX, mouseY));
+							|| (game.isWindowBroken() && patchRect.contains(mouseX, mouseY))
+							|| (game.isPipeBurst() && pipeRect.contains(mouseX, mouseY));
 				}
 			}
 		} else {
@@ -440,7 +454,6 @@ public class Main extends JPanel {
 	/** Starts a fresh night (the engine clamps the number to a valid night). */
 	private void loadNight(int night) {
 		game = new FloodEngine(1.0, night);
-		wallKeyDown = false;
 		jumpTime = -1;
 		scrollX = maxScroll / 2;
 		menuOpen = false;
@@ -449,6 +462,7 @@ public class Main extends JPanel {
 		arrowAnim.setTarget(false, true);
 		sound.stopAll();
 		wasWallActive = wasBlackout = wasRebooting = wasOver = false;
+		wasWallReboot = wasMenuOpen = false;
 		lastWallHold = 0;
 		sound.play(SoundManager.Sound.RAIN);
 	}
@@ -541,7 +555,6 @@ public class Main extends JPanel {
 		if (game.isMonitorUp() && flipAnim.isOpen()) {
 			if (closeRect.contains(x, y)) toggleCameras();
 			else if (wallRect.contains(x, y)) game.startWall(); // hold the mouse to keep it up
-			else if (fixRect.contains(x, y)) game.fixPipe();
 			else {
 				int cam = hitCamSpot(x, y);
 				if (cam >= 0) selectCam(cam);
@@ -555,51 +568,19 @@ public class Main extends JPanel {
 				toggleCameras();
 			} else if (game.isWindowBroken() && patchRect.contains(x, y)) {
 				game.patchWindow();
+			} else if (game.isPipeBurst() && pipeRect.contains(x, y)) {
+				game.fixPipe();
 			}
 		}
 	}
 
-	private void bindKeys() { // keyboard shortcuts, handy for testing
-		bindKey("SPACE", () -> toggleCameras());
-		bindKey("W", () -> { // hold W to hold the wall
-			if (!wallKeyDown) {
-				wallKeyDown = true;
-				game.startWall();
-			}
-		}, () -> {
-			wallKeyDown = false;
-			game.stopWall();
-		});
-		bindKey("F", () -> game.fixPipe());
-		bindKey("P", () -> game.patchWindow());
-		bindKey("R", () -> game.reboot());
-		bindKey("ENTER", () -> {
-			if (game.isOver() && canRestart()) continueFromEndScreen();
-		});
+	/** The mouse runs the whole game; the only keys left are for DevTools and full screen. */
+	private void bindKeys() {
 		bindKey("F3", () -> dev.toggle());
-		bindKey("BACK_QUOTE", () -> dev.toggle());
 		bindKey("F11", () -> toggleFullscreen());
 		bindKey("ESCAPE", () -> {
 			if (menuOpen) menuOpen = false;
 			else if (fullscreen) toggleFullscreen();
-		});
-		for (int i = 0; i < CAM_SPOTS.length; i++) {
-			final int idx = i;
-			bindKey(String.valueOf(i + 1), () -> selectCam(idx));
-		}
-	}
-
-	/** OVERLOADED: key that does something when pressed AND when released (hold-to-use). */
-	private void bindKey(String key, Runnable onPress, Runnable onRelease) {
-		bindKey(key, onPress);
-		String rel = "released " + key;
-		getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(rel), rel);
-		getActionMap().put(rel, new AbstractAction() {
-			private static final long serialVersionUID = 1L;
-
-			public void actionPerformed(ActionEvent e) {
-				onRelease.run();
-			}
 		});
 	}
 
@@ -726,11 +707,18 @@ public class Main extends JPanel {
 		drawMenu(g);
 
 		if (game.isWindowBroken()) {
-			UI.textCenter(g, "WINDOW SHATTERED - rain is blowing in", W / 2, 185, 22, new Color(255, 70, 70));
-			UI.box(g, patchRect, "PATCH WINDOW (P)", !game.isBusy());
+			UI.textCenter(g, "WINDOW SHATTERED - rain is blowing in", W / 2, 205, 22, new Color(255, 70, 70));
+			UI.box(g, patchRect, "PATCH WINDOW", !game.isBusy());
 		}
 		if (game.isBlackout()) {
-			UI.textCenter(g, "BLACKOUT - REBOOT POWER FROM THE MENU AT THE RIGHT", W / 2, 225, 24, new Color(255, 70, 70));
+			UI.textCenter(g, "BLACKOUT - REBOOT POWER FROM THE MENU AT THE RIGHT", W / 2, 240, 24, new Color(255, 70, 70));
+		}
+		if (game.isPipeBurst()) {
+			UI.textCenter(g, "OFFICE PIPE BURST - the flood wall has no pressure", W / 2, 275, 22, new Color(255, 70, 70));
+			UI.box(g, pipeRect, "FIX PIPE", !game.isBusy());
+		}
+		if (game.getTask() == Office.Task.FIX) {
+			UI.textCenter(g, "REPAIRING PIPE... " + (int) Math.ceil(game.getTaskTimeLeft()) + "s", W / 2, H / 2, 26, Color.ORANGE);
 		}
 		if (game.getTask() == Office.Task.PATCH) {
 			UI.textCenter(g, "PATCHING WINDOW... " + (int) Math.ceil(game.getTaskTimeLeft()) + "s", W / 2, H / 2, 26, Color.ORANGE);
@@ -783,6 +771,9 @@ public class Main extends JPanel {
 		bg.setComposite(AlphaComposite.SrcOver);
 		quality(bg);
 		drawMenuContents(bg, false);
+		bg.setComposite(AlphaComposite.SrcAtop); // shade the panel while it is turned away
+		bg.setColor(new Color(0, 0, 0, (int) (150 * (1 - p))));
+		bg.fillRect(0, 0, MENU_W, MENU_H);
 		bg.dispose();
 
 		double vw = MENU_W * p; // visible width
@@ -803,12 +794,16 @@ public class Main extends JPanel {
 
 	/** Menu artwork in local coordinates (0,0 = top-left of the menu). */
 	private void drawMenuContents(Graphics2D g, boolean interactive) {
-		g.setColor(new Color(34, 34, 34));
-		g.fillRect(0, 0, MENU_W, MENU_H);
-		g.setColor(new Color(118, 118, 118));
-		g.setStroke(new BasicStroke(8));
-		g.drawRect(4, 4, MENU_W - 8, MENU_H - 8);
-		g.setStroke(new BasicStroke(1));
+		if (panelImg != null) {
+			g.drawImage(panelImg, 0, 0, MENU_W, MENU_H, null);
+		} else { // plain panel if panel.png is missing
+			g.setColor(new Color(34, 34, 34));
+			g.fillRect(0, 0, MENU_W, MENU_H);
+			g.setColor(new Color(118, 118, 118));
+			g.setStroke(new BasicStroke(8));
+			g.drawRect(4, 4, MENU_W - 8, MENU_H - 8);
+			g.setStroke(new BasicStroke(1));
+		}
 
 		boolean rebooting = game.getTask() == Office.Task.REBOOT;
 		boolean wallsRebooting = game.isRebootingWalls();
@@ -869,10 +864,6 @@ public class Main extends JPanel {
 
 		if (dead) {
 			UI.textCenter(g, a.isFlooded() ? "CAMERA LOST - AREA FLOODED" : "NO POWER", W / 2, H / 2, 30, Color.WHITE);
-		} else if (game.getTask() == Office.Task.FIX) {
-			UI.textCenter(g, "REPAIRING PIPE... " + (int) Math.ceil(game.getTaskTimeLeft()) + "s", W / 2, H / 2, 28, Color.ORANGE);
-		} else if (a.isPipeBurst()) {
-			UI.textCenter(g, "PIPE BURST - FIX IT", W / 2, H / 2, 28, new Color(255, 60, 60));
 		}
 
 		UI.frameBorder(g, W, H, FRAME_INSET);
@@ -888,8 +879,7 @@ public class Main extends JPanel {
 
 		boolean act = !game.isBusy() && !game.isBlackout();
 		drawWallButton(g, a, act);
-		UI.box(g, closeRect, "CLOSE CAMERAS (SPACE)");
-		UI.box(g, fixRect, "FIX PIPE (F)", act && a.isPipeBurst());
+		UI.box(g, closeRect, "CLOSE CAMERAS");
 		drawMap(g);
 	}
 
@@ -897,7 +887,7 @@ public class Main extends JPanel {
 		if (a.isFlooded()) return "FLOODED";
 		if (game.getWallTarget() == game.getCurrentCam()) return "WALL HOLDING";
 		if (a.isPaused()) return "PAUSED " + (int) Math.ceil(a.getPauseLeft()) + "s";
-		if (a.isActive() || a.isPipeBurst()) return "RISING";
+		if (a.isActive()) return "RISING";
 		return "DRY";
 	}
 
@@ -919,16 +909,24 @@ public class Main extends JPanel {
 			label = "WALLS OFFLINE - REBOOT";
 			frac = 0;
 			bar = new Color(225, 35, 35);
+		} else if (game.isPipeBurst()) {
+			label = "NO PRESSURE: FIX PIPE";
+			frac = 0;
+			bar = new Color(225, 35, 35);
+		} else if (game.isWornOut(game.getCurrentCam())) {
+			label = "WORN OUT: SWITCH CAMS";
+			frac = 0;
+			bar = new Color(225, 35, 35);
 		} else if (!game.isWallReady()) {
 			label = "RECHARGING  " + (int) Math.ceil(game.getWallCooldownLeft()) + "s";
 			frac = 1 - game.getWallCooldownLeft() / FloodWall.COOLDOWN;
 			bar = new Color(150, 150, 150);
 		} else {
-			label = "HOLD: FLOOD WALL (W)";
+			label = "HOLD: FLOOD WALL";
 			frac = 1;
 			bar = new Color(40, 200, 80);
 		}
-		boolean enabled = game.isWallActive() || (act && !offline && game.isWallReady() && !a.isFlooded());
+		boolean enabled = game.isWallActive() || (act && !offline && !game.isPipeBurst() && !game.isWornOut(game.getCurrentCam()) && game.isWallReady() && !a.isFlooded());
 		UI.box(g, wallRect, label, enabled);
 		int bx = wallRect.x + 4, by = wallRect.y + wallRect.height - 9, bw = wallRect.width - 8;
 		g.setColor(new Color(0, 0, 0, 160));
@@ -1056,4 +1054,5 @@ public class Main extends JPanel {
 		game.requestFocusInWindow();
 	}
 }
+
 

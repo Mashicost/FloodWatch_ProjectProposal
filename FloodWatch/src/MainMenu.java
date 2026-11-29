@@ -12,7 +12,7 @@ import javax.swing.*;
  * Main menu template.
  * BACKGROUND (put in Resources): numbered frames menu0.jpg, menu1.jpg ... for a loop,
  * or one picture called menu.jpg / menu.png. With neither, a plain gradient is shown.
- * CONTROLS: mouse, or UP / DOWN and ENTER.
+ * CONTROLS: mouse.
  */
 public class MainMenu extends JPanel {
     private static final long serialVersionUID = 1L;
@@ -22,8 +22,9 @@ public class MainMenu extends JPanel {
     private static final String[] ITEMS = { "NEW GAME", "CONTINUE", "HOW TO PLAY", "QUIT" };
     private static final String[] HELP = {
             "Click the TV to open the cameras.",
-            "Hold W or the button to hold the flood wall.",
-            "Fix burst pipes and patch the broken window.",
+            "Hold the button to raise the flood wall.",
+            "Overusing it on one camera breaks it: reboot, then switch.",
+            "In the booth, fix the burst pipe and patch the window.",
             "Blackout or wall failure? Pan right, open the arrow menu and reboot.",
             "Survive until 6 AM, three nights in a row." };
 
@@ -81,14 +82,6 @@ public class MainMenu extends JPanel {
         };
         addMouseListener(mouse);
         addMouseMotionListener(mouse);
-
-        bindKey("UP", () -> select((selected + ITEMS.length - 1) % ITEMS.length));
-        bindKey("DOWN", () -> select((selected + 1) % ITEMS.length));
-        bindKey("ENTER", () -> {
-            if (showingHelp) showingHelp = false;
-            else activate();
-        });
-        bindKey("ESCAPE", () -> showingHelp = false);
 
         sound.play(MUSIC);
         timer = new Timer(16, e -> step());
@@ -166,18 +159,6 @@ public class MainMenu extends JPanel {
         onStart.accept(night);
     }
 
-    private void bindKey(String key, Runnable r) {
-        getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(key), key);
-        getActionMap().put(key, new AbstractAction() {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                if (timer.isRunning()) r.run();
-            }
-        });
-    }
-
     // ---------- Window scaling ----------
     private double scale() {
         double s = Math.min(getWidth() / (double) W, getHeight() / (double) H);
@@ -239,6 +220,7 @@ public class MainMenu extends JPanel {
         g.fillRect(0, 0, W, H);
         UI.textCenter(g, "HOW TO PLAY", W / 2, 180, 44, Color.WHITE);
         for (int i = 0; i < HELP.length; i++) UI.textCenter(g, HELP[i], W / 2, 270 + i * 50, 24, Color.WHITE);
-        UI.box(g, backRect, "BACK (ESC)"); // a click anywhere also goes back
+        UI.box(g, backRect, "BACK"); // a click anywhere also goes back
     }
 }
+

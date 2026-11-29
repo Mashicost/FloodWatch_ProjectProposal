@@ -6,7 +6,7 @@
 public class Office {
 	public enum Task { NONE, PATCH, FIX, REBOOT }
 
-	public static final double WALL_DRAIN = 0.30; // % power per second while the flood wall is held
+	public static final double WALL_DRAIN = 0.45; // % power per second while the flood wall is held
 	public static final double REBOOT_GAIN = 25.0; // % power restored by a reboot
 
 	private boolean monitorUp = false;
@@ -14,6 +14,7 @@ public class Office {
 	private double power = 100;
 	private boolean blackout = false;
 	private boolean windowBroken = false;
+	private boolean pipeBurst = false;
 	private Task task = Task.NONE;
 	private double taskTime = 0;
 
@@ -36,6 +37,10 @@ public class Office {
 
 	public boolean isWindowBroken() {
 		return windowBroken;
+	}
+
+	public boolean isPipeBurst() {
+		return pipeBurst;
 	}
 
 	public Task getTask() {
@@ -81,6 +86,10 @@ public class Office {
 		return power <= 0;
 	}
 
+	public void setPipeBurst(boolean b) {
+		pipeBurst = b;
+	}
+
 	public void startTask(Task t, double seconds) {
 		task = t;
 		taskTime = seconds;
@@ -106,6 +115,6 @@ public class Office {
 
 	/** Number of power-using devices (for the Usage bar). */
 	public int getUsage(int wallsUp) {
-		return 1 + (monitorUp ? 1 : 0) + wallsUp;
+		return 1 + (monitorUp ? 1 : 0) + wallsUp * 2;
 	}
 }

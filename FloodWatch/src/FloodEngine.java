@@ -11,34 +11,42 @@ import java.util.Random;
  *
  * FLOOD MODEL
  *  - The flood starts at the river (CAM 3) only. Nothing else rises.
- *  - When the river reaches 100 % it overflows and the flood spreads: every other area starts rising.
+ *  - When the river reaches SPREAD_LEVEL % the flood spreads to the other areas chosen for this night.
+ *  - AREAS_PER_NIGHT sets how many areas flood, river included; the others are picked at random.
  *  - Each area has its own constant base rate; the flood does not speed up as the hours pass.
- *  - A burst pipe also starts an area flooding on its own (3x speed) until fixed.
- *  - You lose when every area is fully flooded; you win by surviving until 6 AM.
+ *  - You lose when every area in this night's flood is full; you win by surviving until 6 AM.
  *
  * NIGHTS
- *  - There are MAX_NIGHT nights. Later nights wear the flood walls faster (below).
+ *  - There are MAX_NIGHT nights. Later nights allow fewer wall uses on one camera.
  *  - NIGHT_DIFFICULTY can also make the flood faster on a given night.
  *
- * FLOOD WALL MALFUNCTION (works like the audio lures in FNAF 3)
- *  - The walls have "health" that starts at WALL_HEALTH_MAX each night.
- *  - Every time you raise the wall, the health drops by the night number (Night 1: never drops).
- *  - When a press would take it to 0 or below, the walls malfunction and that press does nothing.
- *  - "reboot flood walls" in the system menu takes WALLS_REBOOT_TIME seconds and restores full health.
+ * OFFICE PIPE BURST
+ *  - The flood wall has no pressure until the pipe is fixed from the booth (FIX_TIME s).
+ *
+ * FLOOD WALL FAILURE (like the audio lures in FNAF 3)
+ *  - Using the wall too many times on one camera (USE_LIMIT) makes the next press fail.
+ *  - "reboot flood walls" in the system menu brings the walls back (WALLS_REBOOT_TIME s).
+ *  - That camera stays worn out until the wall is held on ANOTHER camera for RELIEF_HOLD s,
+ *    so rebooting alone never lets the player camp.
  */
 public class FloodEngine {
 	// ---- Tunables (balance here; each area's flood rate is in its own subclass) ----
 	public static final int MAX_NIGHT = 3;
-	private static final double[] NIGHT_DIFFICULTY = { 1.0, 1.0, 1.0 }; // flood speed, Night 1..3
+	private static final double[] NIGHT_DIFFICULTY = { 1.0, 1.0, 0.9 }; // flood speed, Night 1..3
+	public static final double SPREAD_LEVEL = 80; // river % at which the other areas start flooding
+	private static final int[] AREAS_PER_NIGHT = { 2, 3, 5 }; // areas that flood on Night 1..3, river included
+	private static final int[] USE_LIMIT = { 4, 3, 3 }; // wall uses on one camera before it fails, Night 1..3
+	public static final double RELIEF_HOLD = 3; // hold this long elsewhere to rest the other cameras
 	public static final double NIGHT_SECONDS = 360; // real seconds for 12AM -> 6AM
 	public static final double REBOOT_TIME = 8;
 	public static final double PATCH_TIME = 3;
 	public static final double FIX_TIME = 4;
 	public static final double DEFAULT_TICK = 0.1;
-	public static final double WALL_HEALTH_MAX = 10; // like "Audio Health" in FNAF 3
-	public static final double WALLS_REBOOT_TIME = 5; // seconds the walls are offline while rebooting
+	public static final double WALLS_REBOOT_TIME = 10; // seconds the walls are offline while rebooting
 
 	private final List<Area> areas = new ArrayList<Area>();
+	private final List<Area> floodPlan = new ArrayList<Area>(); // areas that flood tonight
+	private boolean spread = false; // has the flood left the river yet?
 	private final List<Hazard> hazards = new ArrayList<Hazard>();
 	private final Office office = new Office();
 	private final FloodWall wall = new FloodWall();
@@ -46,7 +54,8 @@ public class FloodEngine {
 	private final double difficulty; // 1.0 = normal
 	private final int night; // 1..MAX_NIGHT, also how much each wall press wears the walls
 	private int wallTarget = -1; // which camera the wall is currently holding
-	private double wallHealth = WALL_HEALTH_MAX;
+	private int[] wallUses; // wall uses on each camera since it was last rested
+	private int wornCam = -1; // camera whose overuse made the walls fail, or -1
 	private boolean wallsFailed = false;
 	private double wallsRebootLeft = 0;
 	private double elapsed = 0;
@@ -84,8 +93,24 @@ public class FloodEngine {
 		hazards.add(new WindowHazard(0.006));
 		hazards.add(new PipeBurstHazard(0.006));
 
-		for (Area a : areas) if (a.isFloodSource()) a.activate(); // only the source rises at first
+		planFlood();
+		wallUses = new int[areas.size()];
 		raise("THE RIVER IS RISING - WATCH CAM 3", 6);
+	}
+
+	/** Picks tonight's areas: the source, plus random others. Only the source starts rising. */
+	private void planFlood() {
+		List<Area> others = new ArrayList<Area>();
+		for (Area a : areas) {
+			if (a.isFloodSource()) {
+				floodPlan.add(a);
+				a.activate();
+			} else {
+				others.add(a);
+			}
+		}
+		Collections.shuffle(others, rng);
+		for (int i = 0; floodPlan.size() < AREAS_PER_NIGHT[night - 1]; i++) floodPlan.add(others.get(i));
 	}
 
 	// ================= Read-only access for the UI =================
@@ -145,6 +170,10 @@ public class FloodEngine {
 		return office.getUsage(wall.isActive() ? 1 : 0);
 	}
 
+	public boolean isPipeBurst() {
+		return office.isPipeBurst();
+	}
+
 	// ---- flood wall state ----
 	public boolean isWallActive() {
 		return wall.isActive();
@@ -180,9 +209,18 @@ public class FloodEngine {
 		return wallsRebootLeft;
 	}
 
-	/** Remaining wall health (0..WALL_HEALTH_MAX). The player is never shown this, it is for debugging. */
-	public double getWallHealth() {
-		return wallHealth;
+	/** True if the wall cannot be used on this camera until it has been used somewhere else. */
+	public boolean isWornOut(int cam) {
+		return cam == wornCam;
+	}
+
+	/** Uses on this camera since it was last rested. The player is never shown this; it is for DevTools. */
+	public int getWallUses(int cam) {
+		return wallUses[cam];
+	}
+
+	public int getWallUseLimit() {
+		return USE_LIMIT[night - 1];
 	}
 
 	public boolean isWon() {
@@ -205,10 +243,16 @@ public class FloodEngine {
 		return alertTime > 0;
 	}
 
+	/** Average level of tonight's areas (the water tube); 100 means the night is lost. */
 	public double getWaterLevel() {
 		double sum = 0;
-		for (Area a : areas) sum += a.getLevel();
-		return sum / areas.size();
+		for (Area a : floodPlan) sum += a.getLevel();
+		return sum / floodPlan.size();
+	}
+
+	/** True if this camera's area is one of those that flood tonight. */
+	public boolean isInFloodPlan(int cam) {
+		return floodPlan.contains(areas.get(cam));
 	}
 
 	public int countFlooded() {
@@ -235,6 +279,11 @@ public class FloodEngine {
 
 	public void setWindowBroken(boolean broken) {
 		office.setWindowBroken(broken);
+	}
+
+	public void burstPipe() {
+		releaseWall();
+		office.setPipeBurst(true);
 	}
 
 	/** OVERLOADED: show an alert for the default 4 seconds. */
@@ -282,7 +331,7 @@ public class FloodEngine {
 				office.setWindowBroken(false);
 				break;
 			case FIX:
-				getCurrentArea().setPipeBurst(false);
+				office.setPipeBurst(false);
 				break;
 			case REBOOT:
 				office.setBlackout(false);
@@ -299,7 +348,6 @@ public class FloodEngine {
 		wallsRebootLeft -= dt;
 		if (wallsRebootLeft <= 0) {
 			wallsRebootLeft = 0;
-			wallHealth = WALL_HEALTH_MAX;
 			wallsFailed = false;
 			raise("FLOOD WALLS BACK ONLINE");
 		}
@@ -313,7 +361,14 @@ public class FloodEngine {
 		Area target = areas.get(wallTarget);
 		int ticks = wall.consumeTicks();
 		for (int i = 0; i < ticks; i++) target.reduceWater(FloodWall.REDUCTION);
+		if (wall.isActive() && FloodWall.MAX_HOLD - wall.getHoldLeft() >= RELIEF_HOLD) restOtherCameras(wallTarget);
 		if (wasActive && !wall.isActive()) target.pauseFlood(); // hit the 10 s limit
+	}
+
+	/** Holding the wall on one camera long enough rests every other camera. */
+	private void restOtherCameras(int used) {
+		for (int i = 0; i < wallUses.length; i++) if (i != used) wallUses[i] = 0;
+		if (wornCam != used) wornCam = -1;
 	}
 
 	private void updateFlood(double dt) {
@@ -328,26 +383,31 @@ public class FloodEngine {
 			Area a = areas.get(i);
 			a.tickPause(dt);
 			if (a.isFlooded()) continue;
-			if (!a.isActive() && !a.isPipeBurst()) continue; // flood hasn't reached it yet
+			if (!a.isActive()) continue; // flood hasn't reached it (or never will tonight)
 			if (wall.isActive() && i == wallTarget) continue; // held back by the wall
 
 			// polymorphism: each subclass supplies its own base rate
 			double rate = a.getBaseFloodRate() * effects * (0.7 + rng.nextDouble() * 0.6);
-			double pipe = a.isPipeBurst() ? 3 : 1;
-			if (a.addWater(rate * dt, pipe)) {
-				if (a.isFloodSource()) {
-					spreadFlood();
-				} else {
-					raise(a.getName() + " HAS FLOODED - CAMERA LOST");
-				}
-			}
+			if (a.addWater(rate * dt)) raise(a.getName() + " HAS FLOODED - CAMERA LOST");
 		}
+		checkSpread();
 	}
 
-	/** The river overflowed: every other area starts to flood. */
-	private void spreadFlood() {
-		for (Area a : areas) a.activate();
-		raise("THE RIVER HAS OVERFLOWED - FLOOD IS SPREADING", 6);
+	/** Once per night, when the river reaches SPREAD_LEVEL, tonight's other areas start to flood. */
+	private void checkSpread() {
+		if (spread) return;
+		for (Area source : areas) {
+			if (!source.isFloodSource() || source.getLevel() < SPREAD_LEVEL) continue;
+			spread = true;
+			List<String> names = new ArrayList<String>();
+			for (Area a : floodPlan) {
+				if (a == source) continue;
+				a.activate();
+				names.add(a.getName());
+			}
+			String where = names.size() == areas.size() - 1 ? "ALL AREAS" : String.join(" AND ", names);
+			raise("RIVER OVERFLOWING - FLOOD SPREADING TO " + where, 6);
+		}
 	}
 
 	private void updatePower(double dt) {
@@ -402,21 +462,27 @@ public class FloodEngine {
 
 	/**
 	 * OVERLOADED: start holding the flood wall on the camera currently being viewed.
-	 * Each press wears the walls by the night number; the press that would use them up malfunctions instead.
+	 * The press after a camera's use limit makes the walls fail instead.
 	 */
 	public boolean startWall() {
 		if (!canAct() || office.isBlackout() || !office.isMonitorUp()) return false;
 		if (getCurrentArea().isFlooded()) return false;
 		if (wallsFailed || wallsRebootLeft > 0) return false; // offline or rebooting
-		if (night > 1 && wall.isReady() && wallHealth - night <= 0) { // this press would wear them out
-			wallHealth = 0;
+		if (office.isPipeBurst()) return false; // no pressure
+		int cam = office.getCurrentCam();
+		if (cam == wornCam) {
+			raise("WALL WORN OUT HERE - USE IT ON ANOTHER CAMERA");
+			return false;
+		}
+		if (wall.isReady() && wallUses[cam] >= getWallUseLimit()) { // used too much on this camera
 			wallsFailed = true;
-			raise("FLOOD WALL MALFUNCTION - REBOOT THE FLOOD WALLS", 5);
+			wornCam = cam;
+			raise("FLOOD WALL FAILED - REBOOT THE FLOOD WALLS", 5);
 			return false;
 		}
 		if (!wall.start()) return false; // already held, or still recharging
-		if (night > 1) wallHealth -= night; // Night 1: the walls never wear out
-		wallTarget = office.getCurrentCam();
+		wallUses[cam]++;
+		wallTarget = cam;
 		return true;
 	}
 
@@ -458,11 +524,9 @@ public class FloodEngine {
 		return true;
 	}
 
-	/** Fix the burst pipe in the area on camera; locks you on that camera. */
+	/** Fix the office pipe (booth view only). */
 	public boolean fixPipe() {
-		if (!canAct() || office.isBlackout() || !office.isMonitorUp()) return false;
-		if (!getCurrentArea().isPipeBurst()) return false;
-		releaseWall();
+		if (!canAct() || !office.isPipeBurst() || office.isMonitorUp()) return false;
 		office.startTask(Office.Task.FIX, FIX_TIME);
 		return true;
 	}
@@ -540,13 +604,13 @@ public class FloodEngine {
 	public void devBreakWalls() {
 		if (isOver()) return;
 		releaseWall();
-		wallHealth = 0;
 		wallsFailed = true;
 		wallsRebootLeft = 0;
 	}
 
 	public void devRepairWalls() {
-		wallHealth = WALL_HEALTH_MAX;
+		java.util.Arrays.fill(wallUses, 0);
+		wornCam = -1;
 		wallsFailed = false;
 		wallsRebootLeft = 0;
 	}
@@ -554,14 +618,13 @@ public class FloodEngine {
 	public void devChangeWater(int cam, double amount) {
 		if (isOver()) return;
 		Area a = areas.get(cam);
-		boolean wasFlooded = a.isFlooded();
 		a.devSetLevel(a.getLevel() + amount);
-		if (!wasFlooded && a.isFlooded() && a.isFloodSource()) spreadFlood();
+		checkSpread();
 	}
 
-	public void devTogglePipe(int cam) {
+	public void devTogglePipe() {
 		if (isOver()) return;
-		Area a = areas.get(cam);
-		a.setPipeBurst(!a.isPipeBurst());
+		if (office.isPipeBurst()) office.setPipeBurst(false);
+		else burstPipe();
 	}
 }

@@ -9,7 +9,8 @@ import java.util.Map;
 public class SoundManager {
 
     public enum Sound {
-        RAIN, FLOOD,  WALL_UP, WALL_DOWN, WALL_EXHAUSTED, THUNDER, BLACKOUT, RESTORED, CAM_CHANGE, JUMPSCARE
+        RAIN, FLOOD,  WALL_UP, WALL_DOWN, WALL_EXHAUSTED, THUNDER, BLACKOUT, RESTORED, CAM_CHANGE, JUMPSCARE,
+        REBOOTING, PANEL_OPEN, PANEL_CLOSE
     }
 
     // ENCAPSULATION: nobody outside this class can add, remove or replace sounds
@@ -26,15 +27,25 @@ public class SoundManager {
 
         sounds.put(Sound.THUNDER, new SoundEffect("thunder.wav", 1.0));
         sounds.put(Sound.BLACKOUT, new SoundEffect("blackout.wav", 1.0));
-        sounds.put(Sound.RESTORED, new SoundEffect("restored.wav", 1.0));
+        sounds.put(Sound.RESTORED, new SoundEffect("restored.wav", 1.0)); // a reboot finished
 
         sounds.put(Sound.CAM_CHANGE, new SoundEffect("cam_change.wav", 0.8));
         sounds.put(Sound.JUMPSCARE, new SoundEffect("jumpscare.wav", 1.0));
+
+        // ---- system restart panel (TEMPLATES: swap in your own files) ----
+        sounds.put(Sound.REBOOTING, new AmbientSound("rebooting.wav", 0.6)); // loops while rebooting
+        sounds.put(Sound.PANEL_OPEN, new SoundEffect("panel_open.wav", 0.8));
+        sounds.put(Sound.PANEL_CLOSE, new SoundEffect("panel_close.wav", 0.8));
     }
 
     /** POLYMORPHISM: the same call loops an AmbientSound but plays a SoundEffect once. */
     public void play(Sound s) {
         sounds.get(s).play();
+    }
+
+    /** Stops one sound, e.g. a loop. */
+    public void stop(Sound s) {
+        sounds.get(s).stop();
     }
 
     public void stopAll() {
