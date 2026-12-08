@@ -69,7 +69,6 @@ public class Main extends JPanel {
 	// ---- On-screen buttons ----
 	private final Rectangle wallRect = new Rectangle(55, H - 150, 270, 38);
 	private final Rectangle pipeRect = new Rectangle(55, H - 100, 230, 38);
-	private final Rectangle patchRect = new Rectangle(55, H - 150, 230, 38);
 	private final Rectangle restartRect = new Rectangle(W / 2 - 110, H / 2 + 80, 220, 44);
 
 	private final Rectangle mainMenuRect = new Rectangle(W / 2 - 110, H / 2 + 136, 220, 44); // end screens
@@ -385,6 +384,21 @@ public class Main extends JPanel {
 				TV_IMG[2] * officeScale, TV_IMG[3] * officeScale);
 	}
 
+	private Rectangle2D.Double windowRect() {
+		double scaleX = officeDrawW / 1920.0;
+		double scaleY = officeDrawH / 1080.0;
+
+		double x0 = -scrollX;
+		double y0 = -(officeDrawH - H) * OFFICE_V_ANCHOR;
+
+		return new Rectangle2D.Double(
+				x0 + 565 * scaleX,
+				y0 + 320 * scaleY,
+				250 * scaleX,
+				255 * scaleY
+		);
+	}
+
 	private boolean tvUsable() {
 		return !game.isOver() && !game.isMonitorUp() && flipAnim.isClosed() && !game.isBlackout() && !game.isBusy()
 				&& !menuOpen && panelAnim.isClosed();
@@ -412,7 +426,7 @@ public class Main extends JPanel {
 				} else {
 					hand = (arrowUsable() && arrowRect.contains(mouseX, mouseY))
 							|| (tvUsable() && tvRect().contains(mouseX, mouseY))
-							|| (game.isWindowBroken() && patchRect.contains(mouseX, mouseY))
+							|| (game.isWindowBroken() && windowRect().contains(mouseX, mouseY))
 							|| (game.isPipeBurst() && pipeRect.contains(mouseX, mouseY));
 				}
 			}
@@ -566,7 +580,7 @@ public class Main extends JPanel {
 				menuOpen = true;
 			} else if (tvUsable() && tvRect().contains(x, y)) {
 				toggleCameras();
-			} else if (game.isWindowBroken() && patchRect.contains(x, y)) {
+			} else if (game.isWindowBroken() && windowRect().contains(mouseX, mouseY)){
 				game.patchWindow();
 			} else if (game.isPipeBurst() && pipeRect.contains(x, y)) {
 				game.fixPipe();
@@ -707,14 +721,16 @@ public class Main extends JPanel {
 		drawMenu(g);
 
 		if (game.isWindowBroken()) {
-			UI.textCenter(g, "WINDOW SHATTERED - rain is blowing in", W / 2, 205, 22, new Color(255, 70, 70));
-			UI.box(g, patchRect, "PATCH WINDOW", !game.isBusy());
+			UI.textCenter(g, "WINDOW SHATTERED - rain is blowing in",
+					W / 2, 205, 22, new Color(255, 70, 70));
+
+			drawWindowHint(g);
 		}
 		if (game.isBlackout()) {
 			UI.textCenter(g, "BLACKOUT - REBOOT POWER FROM THE MENU AT THE RIGHT", W / 2, 240, 24, new Color(255, 70, 70));
 		}
 		if (game.isPipeBurst()) {
-			UI.textCenter(g, "OFFICE PIPE BURST - the flood wall has no pressure", W / 2, 275, 22, new Color(255, 70, 70));
+			UI.textCenter(g, "OFFICE PIPE BURST", W / 2, 275, 22, new Color(255, 70, 70));
 			UI.box(g, pipeRect, "FIX PIPE", !game.isBusy());
 		}
 		if (game.getTask() == Office.Task.FIX) {
@@ -725,17 +741,48 @@ public class Main extends JPanel {
 		}
 	}
 
-	/** A faint pulsing outline on the TV so players know it is clickable; brighter on hover. */
+	/**
+	 * A faint outline on the TV; becomes solid and brighter on hover.
+	 */
 	private void drawTvHint(Graphics2D g) {
 		if (!tvUsable()) return;
+
 		Rectangle2D.Double r = tvRect();
 		boolean hover = r.contains(mouseX, mouseY);
-		int alpha = hover ? 235 : (int) (60 + 50 * Math.sin(clock * 3));
+
+		int alpha = hover ? 255 : 70;
+
 		g.setColor(new Color(255, 255, 255, alpha));
 		g.setStroke(new BasicStroke(hover ? 4 : 2));
 		g.drawRect((int) r.x, (int) r.y, (int) r.width, (int) r.height);
 		g.setStroke(new BasicStroke(1));
-		if (hover) UI.textCenter(g, "CLICK TO OPEN CAMERAS", (int) r.getCenterX(), (int) r.y - 14, 18, Color.WHITE);
+
+		if (hover) {
+			UI.textCenter(g, "CLICK TO OPEN CAMERAS",
+					(int) r.getCenterX(), (int) r.y - 14, 18, Color.WHITE);
+		}
+	}
+
+	/**
+	 * A faint outline around the broken window; becomes solid on hover.
+	 */
+	private void drawWindowHint(Graphics2D g) {
+		if (!game.isWindowBroken()) return;
+
+		Rectangle2D.Double r = windowRect();
+		boolean hover = r.contains(mouseX, mouseY);
+
+		int alpha = hover ? 255 : 70;
+
+		g.setColor(new Color(255, 255, 255, alpha));
+		g.setStroke(new BasicStroke(hover ? 4 : 2));
+		g.drawRect((int) r.x, (int) r.y, (int) r.width, (int) r.height);
+		g.setStroke(new BasicStroke(1));
+
+		if (hover) {
+			UI.textCenter(g, "CLICK TO PATCH WINDOW",
+					(int) r.getCenterX(), (int) r.y - 14, 18, Color.WHITE);
+		}
 	}
 
 	/** The arrow button: only visible once the office is scrolled all the way right; it slides in and fades up. */
