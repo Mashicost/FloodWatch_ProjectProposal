@@ -7,10 +7,10 @@ Run (JDK 8+), from this folder:
     cp Resources/* bin/
     java -cp bin Main
 
-(In Eclipse: src/ and Resources/ are both source folders, same as the FNAF project.)
+src/ and Resources/ are both source folders
 
-Controls: 1-6 camera, SPACE monitor, W flood wall, F fix pipe, P patch window, R reboot power.
+Controls: Mouse Movement with labels on screen
 
-Camera images: Resources/cam1.png ... cam6.png (cam1/cam2 are your mockups; missing ones use a placeholder).
+Camera images: Resources/cam1.png ... cam6.png
 Jumpscare: drop an alligator image at Resources/jump.jpg.
 Balance: all tunables are constants at the top of FloodEngine.java.
